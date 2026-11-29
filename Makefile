@@ -9,6 +9,27 @@
 .SECONDARY:
 #---------------------------------------------------------------------------------
 
+#---------------------------------------------------------------------------------
+# Temp-Verzeichnis: gcc/g++ legen ihre Zwischendateien (.s, .o, ...) in $TMPDIR
+# bzw. /tmp ab. Ist dort zu wenig Platz ("No space left on device"), wird
+# automatisch ein .tmp-Ordner im Projektverzeichnis benutzt.
+#   MIN_TMP_KB=<kB>  Mindest-Platz, ab dem auf .tmp umgeschaltet wird (Default 512 MB)
+# Der Check laeuft nur einmal (CAVEX_TMPDIR_CHECKED wird an Sub-Makes vererbt).
+#---------------------------------------------------------------------------------
+MIN_TMP_KB ?= 524288
+ifndef CAVEX_TMPDIR_CHECKED
+export CAVEX_TMPDIR_CHECKED := 1
+CAVEX_TMP_BASE := $(if $(TMPDIR),$(TMPDIR),/tmp)
+CAVEX_TMP_FREE := $(shell df -Pk "$(CAVEX_TMP_BASE)" 2>/dev/null | awk 'NR==2{print $$4}')
+ifeq ($(shell [ "0$(CAVEX_TMP_FREE)" -ge $(MIN_TMP_KB) ] && echo ok),ok)
+# genug Platz -> TMPDIR unveraendert lassen
+else
+export TMPDIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))/.tmp
+$(shell mkdir -p "$(TMPDIR)")
+$(info [tmp] $(CAVEX_TMP_BASE) hat nur $(CAVEX_TMP_FREE) kB frei -> nutze $(TMPDIR))
+endif
+endif
+
 ifeq ($(IS_PC_BUILD), 0)
 
 ifeq ($(strip $(DEVKITPPC)),)
@@ -141,7 +162,6 @@ CPPFLAGS	+=	-Ofast -DSPLITSCREEN=2 -g
 CFLAGS		+=	-Ofast -g -std=c99 -pedantic -Wextra -Wno-unused-parameter -Wall \
 				-DSPLITSCREEN=2  -DPLATFORM_WII -D_POSIX_THREADS \
 				$(PY_INCLUDE) $(MACHDEP) $(INCLUDE) -DWITH_PYTHON -DUSLEEP \
-				-DNET_DEBUG
 
 LDFLAGS	+=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
 LDFLAGS += -L$(MAKEFILE_DIR)

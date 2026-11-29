@@ -97,3 +97,6 @@ source/recastnavigation/README.md
 source/recastnavigation/recastnavigation-config.cmake.in
 source/recastnavigation/recastnavigation.pc.in
 source/recastnavigation/version.h.in
+
+# Fallback-Temp-Ordner des Makefiles (wenn /tmp voll ist)
+.tmp/
