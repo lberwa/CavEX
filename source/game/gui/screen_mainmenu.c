@@ -170,7 +170,11 @@ static void screen_mainmenu_render2D(struct screen* s, int width, int height) {
 	gutil_bg();
 	gutil_bg_panorama();
 
-	int start_y = height / 3;
+	/* shrink the layout if the viewport is too small */
+	int vw, vh;
+	gutil_fit_begin(width, height, 320, 340, &vw, &vh);
+
+	int start_y = vh / 3;
 	int button_height = 40;
 	int button_width  = 300;
 	int button_spacing = 20;
@@ -180,10 +184,12 @@ static void screen_mainmenu_render2D(struct screen* s, int width, int height) {
 	float pointer_x, pointer_y, pointer_angle;
 	bool pointer_available = screen_pointer_local(0, width, height,
 										 &pointer_x, &pointer_y, &pointer_angle);
-	gutil_button_reset(0, pointer_available, pointer_x, pointer_y);
+	float bx = pointer_x, by = pointer_y;
+	gutil_fit_pointer(&bx, &by);
+	gutil_button_reset(0, pointer_available, bx, by);
 	for(int i = 0; i < 4; i++) {
 	    int y = start_y + i * (button_height + button_spacing);
-		gutil_button((width - button_width) / 2, y, button_width, button_height,
+		gutil_button((vw - button_width) / 2, y, button_width, button_height,
 					 menu_options[i], mainmenu_select, i, 0, i);
 
 	}
@@ -192,8 +198,8 @@ static void screen_mainmenu_render2D(struct screen* s, int width, int height) {
 	
 	if (server_failed) {
 		int window_width = 220;
-		int wx = width / 2 - window_width / 2;
-		int wy = height/2 - 60;
+		int wx = vw / 2 - window_width / 2;
+		int wy = vh / 2 - 60;
 
 		gutil_window(wx, wy, window_width, 100, "Connection Error");
 
@@ -202,8 +208,8 @@ static void screen_mainmenu_render2D(struct screen* s, int width, int height) {
 	}
 	if (g_py_error_show) {
 		int window_width = 420;
-		int wx = width / 2 - window_width / 2;
-		int wy = height / 2 - 80;
+		int wx = vw / 2 - window_width / 2;
+		int wy = vh / 2 - 80;
 
 		gutil_window(wx, wy, window_width, 160, "Python Error");
 
@@ -225,6 +231,8 @@ static void screen_mainmenu_render2D(struct screen* s, int width, int height) {
 
 		gutil_text(wx + 15, wy + 135, "Press any button to continue", 14, false);
 	}
+
+	gutil_fit_end(width, height);
 
 	gutil_license(width, height);
 

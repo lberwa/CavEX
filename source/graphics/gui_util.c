@@ -678,3 +678,35 @@ void gutil_button_toggle(int x, int y, bool enable, void (*func)(int),
 
 	enable_buttons++;
 }
+
+static float fit_scale = 1.0F;
+
+float gutil_fit_begin(int width, int height, int design_w, int design_h,
+					  int* out_w, int* out_h) {
+	float s = 1.0F;
+	if(design_h > 0 && height < design_h)
+		s = (float)height / (float)design_h;
+	if(design_w > 0 && width < design_w && (float)width / (float)design_w < s)
+		s = (float)width / (float)design_w;
+	if(s <= 0.0F)
+		s = 1.0F;
+
+	fit_scale = s;
+	*out_w = (int)((float)width / s);
+	*out_h = (int)((float)height / s);
+
+	if(s < 1.0F)
+		gfx_mode_gui_viewport(*out_w, *out_h);
+	return s;
+}
+
+void gutil_fit_pointer(float* x, float* y) {
+	*x /= fit_scale;
+	*y /= fit_scale;
+}
+
+void gutil_fit_end(int width, int height) {
+	if(fit_scale < 1.0F)
+		gfx_mode_gui_viewport(width, height);
+	fit_scale = 1.0F;
+}

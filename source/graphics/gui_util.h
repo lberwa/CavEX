@@ -85,4 +85,15 @@ void gutil_button_render(void);
 void gutil_button_update(void);
 void gutil_button_new_menu(void);
 
+/* Fit a fixed-size menu layout into a (possibly small) viewport, e.g. a
+ * split-screen quadrant. If the viewport is smaller than the design size, the
+ * GUI projection is scaled down uniformly. out_w/out_h receive the virtual
+ * layout size (use them instead of width/height for positioning). Must be
+ * paired with gutil_fit_end(). Draw backgrounds before calling begin. */
+float gutil_fit_begin(int width, int height, int design_w, int design_h,
+					  int* out_w, int* out_h);
+/* Convert a pointer position from viewport space into the fitted layout space. */
+void gutil_fit_pointer(float* x, float* y);
+void gutil_fit_end(int width, int height);
+
 #endif

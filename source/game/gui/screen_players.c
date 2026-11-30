@@ -91,7 +91,11 @@ static void screen_spieleranzahl_auswählen_render2D(struct screen* s, int width
     gutil_bg();  // Hintergrund zeichnen
 	gutil_bg_panorama();
 
-	int start_y = height / 3;
+	/* shrink the layout if the viewport is too small */
+	int vw, vh;
+	gutil_fit_begin(width, height, 320, 340, &vw, &vh);
+
+	int start_y = vh / 3;
 	int button_height = 40;
 	int button_width  = 300;
 	int button_spacing = 20;
@@ -101,14 +105,18 @@ static void screen_spieleranzahl_auswählen_render2D(struct screen* s, int width
 	float pointer_x, pointer_y, pointer_angle;
 	bool pointer_available = screen_pointer_local(0, width, height,
 										 &pointer_x, &pointer_y, &pointer_angle);
-	gutil_button_reset(0, pointer_available, pointer_x, pointer_y);
+	float bx = pointer_x, by = pointer_y;
+	gutil_fit_pointer(&bx, &by);
+	gutil_button_reset(0, pointer_available, bx, by);
 	for(int i = 0; i < 4; i++) {
 	    int y = start_y + i * (button_height + button_spacing);
-		gutil_button((width - button_width) / 2, y, button_width, button_height,
+		gutil_button((vw - button_width) / 2, y, button_width, button_height,
 					 menu_options[i], player_count_select, i, 0, i);
 	}
 	gutil_button_update();
 	gutil_button_render();
+
+	gutil_fit_end(width, height);
 
 	gutil_license(width, height);
 

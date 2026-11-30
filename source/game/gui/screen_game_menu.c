@@ -91,7 +91,12 @@ static void screen_gmenu_update(struct screen* s, float dt) {
 static void screen_gmenu_render2D(struct screen* s, int width, int height) { 
 
 
-	int start_y = (gstate.num_players < 2) ? (height / 3) : 7;
+	/* shrink the layout if the viewport (split-screen) is too small */
+	int vw, vh;
+	gutil_fit_begin(width, height, 320, (gstate.num_players < 2) ? 340 : 240,
+					&vw, &vh);
+
+	int start_y = (gstate.num_players < 2) ? (vh / 3) : 7;
 	int button_height = 40;
 	int button_width  = 300;
 	int button_spacing = 20;
@@ -102,10 +107,12 @@ static void screen_gmenu_render2D(struct screen* s, int width, int height) {
 	float pointer_x, pointer_y, pointer_angle;
 	bool pointer_available = screen_pointer_local(player, width, height,
 										 &pointer_x, &pointer_y, &pointer_angle);
-	gutil_button_reset(player, pointer_available, pointer_x, pointer_y);
+	float bx = pointer_x, by = pointer_y;
+	gutil_fit_pointer(&bx, &by);
+	gutil_button_reset(player, pointer_available, bx, by);
 	for(int i = 0; i < 4; i++) {
 	    int y = start_y + i * (button_height + button_spacing);
-		gutil_button((width - button_width) / 2, y, button_width, button_height,
+		gutil_button((vw - button_width) / 2, y, button_width, button_height,
 					 menu_options[i], game_menu_select, i, 0, i);
 
 	}
@@ -114,14 +121,16 @@ static void screen_gmenu_render2D(struct screen* s, int width, int height) {
 	
 	if (server_failed) {
 		int window_width = 220;
-		int wx = width / 2 - window_width / 2;
-		int wy = height/2 - 60;
+		int wx = vw / 2 - window_width / 2;
+		int wy = vh / 2 - 60;
 
 		gutil_window(wx, wy, window_width, 100, "Connection Error");
 
 		gutil_text(wx + 20, wy + 40, "Please try again", 16, false);
 		gutil_text(wx + 20, wy + 60, "later.", 16, false);
 	}
+
+	gutil_fit_end(width, height);
 
 	int icon_offset = 32;
 	icon_offset += gutil_control_icon(icon_offset, IB_GUI_UP, "Change selection");

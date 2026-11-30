@@ -179,38 +179,58 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 	int player = gstate_active_player();
 	float x, y, a;
 	bool avaiable = screen_pointer_local(player, width, height, &x, &y, &a);
+	float ptr_x = x, ptr_y = y; /* unscaled, for drawing the cursor */
+
+	/* safety net: only scales if the viewport is extremely small */
+	int vw, vh;
+	gutil_fit_begin(width, height, 320, 170, &vw, &vh);
+	gutil_fit_pointer(&x, &y);
 	gutil_button_reset(player, avaiable, x, y);
 
-	int cx = width / 2;
-	int cy = height / 2;
+	int cx = vw / 2;
+
+	/* Compact row layout: label on the left, controls on the right. The row
+	 * pitch adapts to the available height so everything fits even in a
+	 * split-screen quadrant. */
+	int rows = (menu[player] == MAIN) ? 4 : 5;
+	int pitch = (vh - 8) / rows;
+	if(pitch > 56) pitch = 56;
+	if(pitch < 32) pitch = 32;
+	int bh = pitch - 8;
+	int top = (vh - rows * pitch) / 2;
+	if(top < 0) top = 0;
+#define ROW_Y(i) (top + (i) * pitch)
+#define ROW_LABEL(i, str) \
+	gutil_text(cx - 150, ROW_Y(i) + (bh - 16) / 2, (str), 16, true)
+#define ROW_STEPPER(i, dec, inc) do { \
+	gutil_button(cx + 40, ROW_Y(i), 50, bh, "-", &set, (dec), 0, (i)); \
+	gutil_button(cx + 100, ROW_Y(i), 50, bh, "+", &set, (inc), 1, (i)); \
+} while(0)
+#define ROW_TOGGLE(i, state, id) \
+	gutil_button_toggle(cx + 60, ROW_Y(i) + (bh - 40) / 2, (state), &set, \
+						(id), 0, (i))
 
 	switch(menu[player]) {
 		/* ---- GRAPHICS ---- */
 		case GRAPHICS:
 		{
-			gutil_button(cx - 70, cy - 80, 50, 50, "-", &set, VIEW_DISTANCE_DEC, 0, 0);
-			gutil_button(cx + 20, cy - 80, 50, 50, "+", &set, VIEW_DISTANCE_INC, 1, 0);
-			gutil_button(cx - 70, cy + 15, 50, 50, "-", &set, RENDER_SCALE_DEC,  0, 1);
-			gutil_button(cx + 20, cy + 15, 50, 50, "+", &set, RENDER_SCALE_INC,  1, 1);
-			gutil_button_toggle(cx - 25, cy + 70, gstate.settings.view_bob,
-								&set, VIEW_BOB_TOGGLE, 0, 2);
-			gutil_button(cx - 125, cy + 130, 250, 50, "Capture panorama",
+			char vd[48], rs_str[48];
+			snprintf(vd, sizeof(vd), "View distance: %d",
+					 gstate.settings.view_distance);
+			snprintf(rs_str, sizeof(rs_str), "Render: %d%%",
+					 gstate.settings.render_scale_pct);
+
+			ROW_LABEL(0, vd);
+			ROW_STEPPER(0, VIEW_DISTANCE_DEC, VIEW_DISTANCE_INC);
+			ROW_LABEL(1, rs_str);
+			ROW_STEPPER(1, RENDER_SCALE_DEC, RENDER_SCALE_INC);
+			ROW_LABEL(2, "Camera Bob:");
+			ROW_TOGGLE(2, gstate.settings.view_bob, VIEW_BOB_TOGGLE);
+			gutil_button(cx - 150, ROW_Y(3), 300, bh,
+						 gstate.panorama_capture.active ? "Capturing ..."
+														: "Capture panorama",
 						 &set, CAPTURE_PANORAMA, 0, 3);
-			gutil_button(cx - 75, cy + 190, 150, 50, "Back", &choose, MAIN, 0, 4);
-
-			char vd[48];
-			snprintf(vd, sizeof(vd), "View distance: %d", gstate.settings.view_distance);
-			gutil_text(cx - 200, cy - 120, vd, 20, true);
-
-			int rs = gstate.settings.render_scale_pct;
-			int rw = GFX_PC_WINDOW_WIDTH  + (gfx_width()  - GFX_PC_WINDOW_WIDTH)  * rs / 100;
-			int rh = GFX_PC_WINDOW_HEIGHT + (gfx_height() - GFX_PC_WINDOW_HEIGHT) * rs / 100;
-			char rs_str[48];
-			snprintf(rs_str, sizeof(rs_str), "Render: %d%% (%dx%d)", rs, rw, rh);
-			gutil_text(cx - 200, cy - 15, rs_str, 20, true);
-			gutil_text(cx - 200, cy + 40, "Camera Bob:", 20, true);
-			if(gstate.panorama_capture.active)
-				gutil_text(cx - 200, cy + 105, "Capturing panorama ...", 16, true);
+			gutil_button(cx - 75, ROW_Y(4), 150, bh, "Back", &choose, MAIN, 0, 4);
 		}
 		break;
 
@@ -221,25 +241,20 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 			int step_pct   = (int)(gstate.settings.step_volume * 100.0f + 0.5f);
 			int dig_pct    = (int)(gstate.settings.dig_volume  * 100.0f + 0.5f);
 
-			gutil_button(cx - 70, cy - 115, 50, 50, "-", &set, MASTER_VOL_DEC, 0, 0);
-			gutil_button(cx + 20, cy - 115, 50, 50, "+", &set, MASTER_VOL_INC, 1, 0);
-			gutil_button(cx - 70, cy -  20, 50, 50, "-", &set, STEP_VOL_DEC,   0, 1);
-			gutil_button(cx + 20, cy -  20, 50, 50, "+", &set, STEP_VOL_INC,   1, 1);
-			gutil_button(cx - 70, cy +  75, 50, 50, "-", &set, DIG_VOL_DEC,    0, 2);
-			gutil_button(cx + 20, cy +  75, 50, 50, "+", &set, DIG_VOL_INC,    1, 2);
-			gutil_button_toggle(cx - 25, cy + 150,
-								gstate.settings.bg_music_enabled,
-								&set, BG_MUSIC_TOGGLE, 0, 3);
-			gutil_button(cx - 75, cy + 215, 150, 50, "Back", &choose, MAIN,    0, 4);
-
 			char ms[32], ss[32], ds[32];
 			snprintf(ms, sizeof(ms), "Master: %d%%",   master_pct);
 			snprintf(ss, sizeof(ss), "Footstep: %d%%", step_pct);
-			snprintf(ds, sizeof(ds), "Dig/Build: %d%%",dig_pct);
-			gutil_text(cx - 200, cy - 155, ms, 20, true);
-			gutil_text(cx - 200, cy -  60, ss, 20, true);
-			gutil_text(cx - 200, cy +  35, ds, 20, true);
-			gutil_text(cx - 200, cy + 115, "BG Music:", 20, true);
+			snprintf(ds, sizeof(ds), "Dig/Build: %d%%", dig_pct);
+
+			ROW_LABEL(0, ms);
+			ROW_STEPPER(0, MASTER_VOL_DEC, MASTER_VOL_INC);
+			ROW_LABEL(1, ss);
+			ROW_STEPPER(1, STEP_VOL_DEC, STEP_VOL_INC);
+			ROW_LABEL(2, ds);
+			ROW_STEPPER(2, DIG_VOL_DEC, DIG_VOL_INC);
+			ROW_LABEL(3, "BG Music:");
+			ROW_TOGGLE(3, gstate.settings.bg_music_enabled, BG_MUSIC_TOGGLE);
+			gutil_button(cx - 75, ROW_Y(4), 150, bh, "Back", &choose, MAIN, 0, 4);
 		}
 		break;
 
@@ -252,39 +267,41 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 				gstate.local_players[1]
 				&& gstate.local_players[1]->data.local_player.creative,
 			};
-			gutil_button_toggle(cx - 150, cy - 5,
-								creative_mode[0], &set, SET_GAMEMODE_PLAYER_ONE, 0, 0);
-			gutil_button_toggle(cx +  50, cy - 5,
-								creative_mode[1], &set, SET_GAMEMODE_PLAYER_TWO, 1, 0);
-			gutil_button_toggle(cx + 75, cy + 45,
-								gstate.settings.creative_all_items,
-								&set, CREATIVE_ALL_ITEMS_TOGGLE, 0, 1);
-			gutil_button(cx - 75, cy + 125, 150, 50, "Back", &choose, MAIN, 0, 2);
 
-			gutil_text(cx - 150, cy - 78, "Creative:",  26, true);
-			gutil_text(cx - 150, cy - 32, "Player 1:", 16, true);
-			gutil_text(cx +  50, cy - 32, "Player 2:", 16, true);
-			gutil_text(cx - 150, cy + 60, "All creative items:", 16, true);
+			ROW_LABEL(0, "Creative mode");
+			ROW_LABEL(1, "Player 1:");
+			ROW_TOGGLE(1, creative_mode[0], SET_GAMEMODE_PLAYER_ONE);
+			ROW_LABEL(2, "Player 2:");
+			ROW_TOGGLE(2, creative_mode[1], SET_GAMEMODE_PLAYER_TWO);
+			ROW_LABEL(3, "All items:");
+			ROW_TOGGLE(3, gstate.settings.creative_all_items,
+					   CREATIVE_ALL_ITEMS_TOGGLE);
+			gutil_button(cx - 75, ROW_Y(4), 150, bh, "Back", &choose, MAIN, 0, 4);
 		}
 		break;
 
 		/* ---- MAIN ---- */
 		default:
 		{
-			gutil_button(cx - 75, cy - 80, 150, 50, "Graphics",  &choose, GRAPHICS, 0, 0);
-			gutil_button(cx - 75, cy -  5, 150, 50, "Sound",     &choose, SOUND,    0, 1);
-			gutil_button(cx - 75, cy +  70, 150, 50, "Game mode", &choose, GAMEMODE, 0, 2);
-			gutil_button(cx - 75, cy + 145, 150, 50, "Back",      &set,    QUIT,     0, 3);
+			gutil_button(cx - 100, ROW_Y(0), 200, bh, "Graphics",  &choose, GRAPHICS, 0, 0);
+			gutil_button(cx - 100, ROW_Y(1), 200, bh, "Sound",     &choose, SOUND,    0, 1);
+			gutil_button(cx - 100, ROW_Y(2), 200, bh, "Game mode", &choose, GAMEMODE, 0, 2);
+			gutil_button(cx - 100, ROW_Y(3), 200, bh, "Back",      &set,    QUIT,     0, 3);
 		}
 		break;
 	}
+#undef ROW_Y
+#undef ROW_LABEL
+#undef ROW_STEPPER
+#undef ROW_TOGGLE
 
 	gutil_button_update();
 	gutil_button_render();
+	gutil_fit_end(width, height);
 
 	if(avaiable) {
 		gfx_bind_texture_virtual(&texture_pointer);
-		gutil_texquad_rt_any(x, y, glm_rad(a), 0, 0, 256, 256,
+		gutil_texquad_rt_any(ptr_x, ptr_y, glm_rad(a), 0, 0, 256, 256,
 							 48 * GFX_GUI_SCALE, 48 * GFX_GUI_SCALE);
 	}
 }
