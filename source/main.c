@@ -48,6 +48,7 @@
 #ifdef PLATFORM_WII
 	#include "fat.h"
 	#include <gccore.h>
+	#include <ogc/usb.h>
 	#include <network.h>
 	#include <unistd.h>
 	/* NICHT __ppc_excpt_buf/__ppc_excpt_table hier definieren! Das sind
@@ -481,16 +482,72 @@ static bool main_held_waterlily(void) {
 		&& held.id == BLOCK_WATERLILY;
 }
 
-int main(void) {
+#ifdef PLATFORM_WII
+/* USB-Massenspeicher braucht nach USB_Initialize() eine Weile (Enumeration,
+   Anlaufen der Platte). libogcs __io_usbstorage.isInserted() fragt die
+   Geraeteliste aber nur EINMAL ab -- ruft man fatInitDefault() direkt beim
+   Start auf, ist die Platte noch nicht da und "usb:" wird nie gemountet.
+   Deshalb hier vorher (bis USB_WAIT_MS) auf ein Massenspeicher-Geraet warten;
+   ohne angeschlossenes Geraet kostet das genau diese Zeit.
+   -DUSB_WAIT_MS=0 schaltet das ab.
+   Ist argv[0] gesetzt, wird nur gewartet, wenn dort "usb:" vorkommt (Start von
+   der USB-Platte); sonst (z.B. Start von SD) entfaellt die Wartezeit. Ist
+   argv[0] nicht gesetzt, wird wie bisher gewartet. */
+#ifndef USB_WAIT_MS
+#define USB_WAIT_MS 2000
+#endif
+
+/* true, wenn s (ohne Beachtung der Gross-/Kleinschreibung) "usb:" enthaelt. */
+static bool str_has_usb_prefix(const char* s) {
+	for(; *s; s++) {
+		if((s[0] | 0x20) == 'u' && (s[1] | 0x20) == 's' && (s[2] | 0x20) == 'b'
+		   && s[3] == ':')
+			return true;
+	}
+	return false;
+}
+
+static void usb_wait_for_storage(int argc, char** argv) {
+#if USB_WAIT_MS > 0
+	/* argv[0] gesetzt und nicht von USB gestartet -> nicht warten */
+	if(argc >= 1 && argv && argv[0] && argv[0][0] && !str_has_usb_prefix(argv[0]))
+		return;
+
+	if(USB_Initialize() < 0)
+		return;
+
+	usb_device_entry dev[8];
+	u8 cnt = 0;
+	const struct timespec step = {0, 100 * 1000 * 1000}; /* 100 ms */
+	for(int waited = 0; waited < USB_WAIT_MS; waited += 100) {
+		cnt = 0;
+		/* Interface-Klasse 0x08 = Mass Storage */
+		if(USB_GetDeviceList(dev, 8, 0x08, &cnt) >= 0 && cnt > 0)
+			break;
+		nanosleep(&step, NULL);
+	}
+#else
+	(void)argc;
+	(void)argv;
+#endif
+}
+#endif /* PLATFORM_WII */
+
+
+
+/////////////////////////////////////////////////
+// MAIN()
+/////////////////////////////////////////////////
+int main(int argc, char **argv) 
+{
 #ifdef PLATFORM_PC
-	#ifndef _WIN32
+ #ifndef _WIN32
 	signal(SIGPIPE, SIG_IGN);
-	#endif
-	#ifdef _WIN32
+
 	const char* home = getenv("USERPROFILE");
-	#else
+ #else
 	const char* home = getenv("HOME");
-	#endif
+ #endif
 	if(home && home[0]) {
 		/* Prefer an existing localized directory, otherwise use the usual
 		 * English name and create it below. */
@@ -505,7 +562,7 @@ int main(void) {
 	}
 #endif
 
-	//video_init_custom();
+
 #ifdef PLATFORM_WII
 	VIDEO_Init();
 
@@ -564,7 +621,21 @@ int main(void) {
 	rand_gen_seed(&gstate.rand_src);
 
 #ifdef PLATFORM_WII
-	fatInitDefault();
+	usb_wait_for_storage(argc, argv);
+	if (!fatInitDefault()) {
+		VIDEO_Configure(rmode3);
+		VIDEO_SetNextFramebuffer(xfb2);
+		VIDEO_SetBlack(false);
+		VIDEO_Flush();
+		VIDEO_WaitVSync();
+		if(rmode3->viTVMode & VI_NON_INTERLACE)
+			VIDEO_WaitVSync();
+
+		printf("fatInitDefault fails!");
+		fflush(stdout);
+
+		return 19;
+	}
 	/*#ifndef NDEBUG
 		SYS_STDIO_Report(true);
 		SYS_Report("[INIT] STDIO redirection is now active\n");
@@ -572,9 +643,7 @@ int main(void) {
 	#if defined(CP_TRACE)
 		thread_create(&g_cp_thread, cp_logger, NULL, 50);
 	#endif
-#endif
 
-#ifdef PLATFORM_WII
 	if (!config_create(&gstate.config_user, "config_wii.json")) {
 		CAVEX_DEBUG_PRINTF("Failed to load config.json\n");
 	}
