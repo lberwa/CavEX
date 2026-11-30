@@ -804,6 +804,31 @@ void gfx_lighting(bool enable) {
 	GX_SetVtxDesc(GX_VA_CLR0, enable ? GX_INDEX8 : GX_DIRECT);
 }
 
+void gfx_hurt_flash(float amount) {
+	static uint8_t colors_hurt[256 * 3] ATTRIBUTE_ALIGN(32);
+
+	if(amount <= 0.0F) {
+		GX_SetArray(GX_VA_CLR0, colors, 3 * sizeof(uint8_t));
+		return;
+	}
+
+	if(amount > 1.0F)
+		amount = 1.0F;
+
+	/* Same light table, but pushed towards red. */
+	for(int k = 0; k < 256; k++) {
+		int gray = colors[k * 3];
+		int r = gray + (int)(amount * 110.0F);
+		colors_hurt[k * 3 + 0] = r > 255 ? 255 : r;
+		colors_hurt[k * 3 + 1] = gray * (1.0F - amount * 0.75F);
+		colors_hurt[k * 3 + 2] = gray * (1.0F - amount * 0.75F);
+	}
+
+	DCStoreRange(colors_hurt, sizeof(colors_hurt));
+	GX_InvVtxCache();
+	GX_SetArray(GX_VA_CLR0, colors_hurt, 3 * sizeof(uint8_t));
+}
+
 void gfx_cull_func(enum cull_func func) {
 	switch(func) {
 		case MODE_NONE: GX_SetCullMode(GX_CULL_NONE); break;

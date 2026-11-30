@@ -601,6 +601,20 @@ void clin_process(struct client_rpc* call) {
 				anim->punch.place = false;
 			}
 			break;
+		case CRPC_PLAYER_KNOCKBACK: {
+#ifdef SPLITSCREEN
+			struct entity* lp = gstate.local_players[pid];
+#else
+			struct entity* lp = gstate.local_player;
+#endif
+			if(lp) {
+				lp->vel[0] += call->payload.player_knockback.vel[0];
+				lp->vel[1] = fmaxf(lp->vel[1],
+								   call->payload.player_knockback.vel[1]);
+				lp->vel[2] += call->payload.player_knockback.vel[2];
+				lp->on_ground = false;
+			}
+		} break;
 		case CRPC_SPAWN_ITEM: {
 			struct entity** e_ptr = dict_entity_safe_get(
 				gstate.entities, call->payload.spawn_item.entity_id);

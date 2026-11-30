@@ -27,6 +27,7 @@
 #include "../lighting.h"
 #include "../util.h"
 #include "client_interface.h"
+#include "server_interface.h"
 #include "server_local.h"
 #include "server_world.h"
 
@@ -36,6 +37,7 @@
 #define CAVEX_UNUSED
 #endif
 #include "../daytime.h"
+#include "../game/game_state.h"
 #include "../platform/time.h"
 #include "../cubiomes/generator.h"
 #include "../cubiomes/biomes.h"
@@ -9747,7 +9749,107 @@ void server_world_random_tick(struct server_world* w, struct random_gen* g,
 }
 
 
+/* Explosion damage to players and mobs (creeper and TNT share this). Damage
+ * falls off linearly with the distance to the blast centre and reaches zero at
+ * power * EXPLOSION_DAMAGE_RADIUS_FACTOR blocks. At the centre it is
+ * EXPLOSION_DAMAGE_FACTOR times the victim's maximum health, so anyone very
+ * close loses all of their health (a player: all hearts). Walls do not shield
+ * anyone. */
+#define EXPLOSION_DAMAGE_RADIUS_FACTOR 2.0f
+#define EXPLOSION_DAMAGE_FACTOR 1.5f
+#define EXPLOSION_MOB_MAX_HEALTH 20
+#define EXPLOSION_PLAYER_EYE_HEIGHT 1.62f
+/* Throw-away impulse at the centre (blocks per tick), scaled by the same
+ * distance falloff as the damage: horizontal speed away from the blast and an
+ * upward lift. Mobs keep their own walking disabled for this many ticks. */
+#define EXPLOSION_PUSH_SPEED 0.7f
+#define EXPLOSION_PUSH_LIFT 0.5f
+#define EXPLOSION_KNOCKBACK_TICKS 16
+
+static void server_world_explosion_damage(struct server_local* s, vec3 center,
+                                          float power) {
+    const float radius = power * EXPLOSION_DAMAGE_RADIUS_FACTOR;
+    if(radius <= 0.0f)
+        return;
+
+    /* Players */
+    for(int i = 0; i < MAX_SERVER_PLAYERS; i++) {
+        const struct server_player* p = &s->players[i];
+        if(!p->has_pos || !p->finished_loading
+           || PWORLD(s, i) != AWORLD(s))
+            continue;
+
+        /* p->y is the eye position; measure to the middle of the body. */
+        float dx = (float)p->x - center[0];
+        float dy = (float)p->y - EXPLOSION_PLAYER_EYE_HEIGHT + 0.9f - center[1];
+        float dz = (float)p->z - center[2];
+        float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if(d >= radius)
+            continue;
+
+        float f = 1.0f - d / radius;
+
+        /* Creative players take no damage (server_local_set_player_health
+         * ignores it) but are thrown like everyone else. */
+        int damage = (int)ceilf(f * EXPLOSION_DAMAGE_FACTOR
+                                * (float)MAX_PLAYER_HEALTH);
+        server_local_set_player_health(s, i, p->health - damage);
+
+        float hd = sqrtf(dx * dx + dz * dz);
+        float hx = hd > 0.01f ? dx / hd : 0.0f;
+        float hz = hd > 0.01f ? dz / hd : 0.0f;
+        clin_rpc_send(&(struct client_rpc) {
+            CRPC_PLAYER_ID(i)
+            .type = CRPC_PLAYER_KNOCKBACK,
+            .payload.player_knockback.vel
+                = {hx * EXPLOSION_PUSH_SPEED * f,
+                   EXPLOSION_PUSH_LIFT * f,
+                   hz * EXPLOSION_PUSH_SPEED * f},
+        });
+    }
+
+    /* Mobs */
+    dict_entity_it_t it;
+    dict_entity_it(it, s->entities);
+    while(!dict_entity_end_p(it)) {
+        struct entity* e = dict_entity_ref(it)->value;
+        dict_entity_next(it);
+
+        if(!e || e->type != ENTITY_MONSTER || e->health <= 0
+           || e->world != (void*)AWORLD(s))
+            continue;
+
+        float dx = e->pos[0] - center[0];
+        float dy = e->pos[1] + 0.5f - center[1];
+        float dz = e->pos[2] - center[2];
+        float d = sqrtf(dx * dx + dy * dy + dz * dz);
+        if(d >= radius)
+            continue;
+
+        float f = 1.0f - d / radius;
+        e->health -= (short)ceilf(f * EXPLOSION_DAMAGE_FACTOR
+                                  * (float)EXPLOSION_MOB_MAX_HEALTH);
+
+        /* Throw the mob away from the blast. knockback_time keeps its own
+         * walking and speed limit from cancelling the push. */
+        float hd = sqrtf(dx * dx + dz * dz);
+        float hx = hd > 0.01f ? dx / hd : 0.0f;
+        float hz = hd > 0.01f ? dz / hd : 0.0f;
+        e->vel[0] += hx * EXPLOSION_PUSH_SPEED * f;
+        e->vel[1] = fmaxf(e->vel[1], EXPLOSION_PUSH_LIFT * f);
+        e->vel[2] += hz * EXPLOSION_PUSH_SPEED * f;
+        e->data.monster.knockback_time = EXPLOSION_KNOCKBACK_TICKS;
+
+        /* Red flash on the client copy, like after a hit. */
+        struct entity** ce = dict_entity_get(gstate.entities, e->id);
+        if(ce && *ce && (*ce)->type == ENTITY_MONSTER)
+            (*ce)->data.monster.hurt_time = HURT_FLASH_TICKS;
+    }
+}
+
 void server_world_explode(struct server_local *s, vec3 center, float power) {
+    server_world_explosion_damage(s, center, power);
+
     struct broken_coord { int x,y,z; };
     struct broken_coord broken[512];
     int bc = 0;

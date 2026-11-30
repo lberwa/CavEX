@@ -6,6 +6,7 @@ uniform mat4 texm;
 
 uniform bool enable_lighting;
 uniform float lighting[256];
+uniform float hurt;
 
 attribute vec3 a_pos;
 attribute vec4 a_color;
@@ -18,7 +19,8 @@ varying vec2 v_texcoord;
 
 void main() {
 	if(enable_lighting) {
-		v_color = vec4(vec3(lighting[int(a_light.x) + int(a_light.y) * 16]), 1.0);
+		float l = lighting[int(a_light.x) + int(a_light.y) * 16];
+		v_color = vec4(min(l + hurt * 0.43, 1.0), l * (1.0 - hurt * 0.75), l * (1.0 - hurt * 0.75), 1.0);
 	} else {
 		v_color = a_color;
 	}

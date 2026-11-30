@@ -1,7 +1,7 @@
 # Bugs/Todos:
 
 <details>
-  <summary>Bug fixes before release</summary>
+  <summary>Bug fixes before release a0.3.2_f3</summary>
 
 * ~~Texture orientation for blocks that have a specific "direction"~~
   - ~~Bed placement isn't correct yet~~
@@ -218,17 +218,19 @@
 
 * if player 2 goes into the nether portal he can't go out of the loading screen while player 1 doesn't go to the nether portal too ??
 
-* if you go throw the portal, and you wait 5 sekonds you go again to the world ??
+* if you go throw the portal, and you wait 5 sekonds you go again to the world                                                     ??
 
 * shadow bugs on the wii
 
 * the farmland should become to water-farmland if is water in the near
 
-* creeper spawn on day
+* ~~creeper spawn on day~~
 
 * you can't break stairs with an ax faster
 
 * tools can't take damage
+
+* TNT can't light other TNT
 
 
 

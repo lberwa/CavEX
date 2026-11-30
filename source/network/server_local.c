@@ -291,7 +291,8 @@ static bool server_local_is_daytime(const struct server_local* s) {
 	assert(s);
 
 	float time = fmodf((float)s->world_time, (float)DAY_LENGTH_TICKS);
-	return time >= 0.0f && time < 1300.0f;
+	/* Day is tick 0 to 13000, night is 13000 until the day wraps to 0. */
+	return time >= 0.0f && time < 13000.0f;
 }
 
 static bool server_local_damage_enabled(void) {
@@ -379,6 +380,9 @@ static bool server_local_is_dark_monster_spawn(const struct server_local* s,
 	   || head->torch_light > MONSTER_MAX_TORCH_LIGHT)
 		return false;
 
+	/* Stored sky light stays 15 under open sky even at night, so the time of
+	 * day decides: at night open ground is dark enough, during the day the
+	 * spot must get no sky light at all (cave, overhang, ...). */
 	if(server_local_is_daytime(s)
 	   && (body->sky_light > MONSTER_MAX_DAY_SKY_LIGHT
 		   || head->sky_light > MONSTER_MAX_DAY_SKY_LIGHT))
@@ -430,7 +434,7 @@ static bool server_local_find_dark_monster_spawn(struct server_local* s, float p
 												 float pz, vec3 out_pos) {
 	assert(s && out_pos);
 
-	for(int attempt = 0; attempt < 12; attempt++) {
+	for(int attempt = 0; attempt < 32; attempt++) {
 		int sx = (int)floorf(px)
 				 + rand_gen_range(&s->rand_src, -ANIMAL_SPAWN_MAX_DIST,
 								  ANIMAL_SPAWN_MAX_DIST + 1);
@@ -452,7 +456,7 @@ static bool server_local_find_dark_monster_spawn(struct server_local* s, float p
 			   || !server_world_get_block(AWORLD(s), sx, y + 1, sz, &head))
 				break;
 
-			if((ground.type == BLOCK_GRASS || ground.type == BLOCK_DIRT)
+			if((blocks[ground.type] && !blocks[ground.type]->can_see_through)
 			   && body.type == BLOCK_AIR && head.type == BLOCK_AIR
 			   && server_local_is_dark_monster_spawn(s, &body, &head)) {
 				out_pos[0] = (float)sx + 0.5f;
@@ -2419,6 +2423,31 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		    struct entity *e = *ptr;
 		    sound_play(pcm_successful_hit);
 		    e->health -= 5;    // damage per hit
+		    if (e->type == ENTITY_MONSTER) {
+		      // Start the red hit flash on the client copy of this entity.
+		      struct entity** ce = dict_entity_get(gstate.entities, id);
+		      if (ce && *ce && (*ce)->type == ENTITY_MONSTER)
+		        (*ce)->data.monster.hurt_time = HURT_FLASH_TICKS;
+
+		      // Hop away from the attacker (non-lethal hits only).
+		      if (e->health > 0
+		          && (e->data.monster.id == ANIMAIL_PIG
+		              || e->data.monster.id == ANIMAIL_SHEEP
+		              || e->data.monster.id == MONSTER_CREEPER)) {
+		        float kx = e->pos[0] - (float)s->players[pid].x;
+		        float kz = e->pos[2] - (float)s->players[pid].z;
+		        float len = sqrtf(kx * kx + kz * kz);
+		        if (len < 0.001f) {
+		          kx = 1.0f;
+		          kz = 0.0f;
+		          len = 1.0f;
+		        }
+		        e->vel[0] = kx / len * KNOCKBACK_SPEED;
+		        e->vel[2] = kz / len * KNOCKBACK_SPEED;
+		        e->vel[1] = KNOCKBACK_HOP_VELOCITY;
+		        e->data.monster.knockback_time = KNOCKBACK_TICKS;
+		      }
+		    }
 		    if (e->health <= 0) {
 		      if (e->type == ENTITY_MINECART) {
 		        // Server entity stays at spawn position; use client entity for real pos.
@@ -2449,6 +2478,23 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			        e->ai_state = AI_FUSE;
 		      }
 		    }
+		  }
+		  break;
+		}
+		case SRPC_ENTITY_IGNITE: {
+		  struct entity** ep
+		      = dict_entity_get(s->entities, call->payload.entity_ignite.entity_id);
+		  if (ep && *ep && (*ep)->type == ENTITY_MONSTER
+		      && (*ep)->data.monster.id == MONSTER_CREEPER
+		      && (*ep)->health > 0 && !(*ep)->data.monster.lit) {
+		    struct entity* e = *ep;
+		    e->data.monster.lit = true;
+		    // Short fuse; keep a shorter one if it was already burning.
+		    if (e->data.monster.fuse < 0
+		        || e->data.monster.fuse > CREEPER_LIGHTER_FUSE_TICKS)
+		      e->data.monster.fuse = CREEPER_LIGHTER_FUSE_TICKS;
+		    e->ai_state = AI_FUSE;
+		    sound_play_at(pcm_fuse, e->pos[0], e->pos[1], e->pos[2]);
 		  }
 		  break;
 		}

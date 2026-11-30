@@ -980,6 +980,12 @@ void gfx_lighting(bool enable) {
 	glUniform1i(glGetUniformLocation(shader_prog, "enable_lighting"), enable);
 }
 
+void gfx_hurt_flash(float amount) {
+	/* Ignored (location -1) when an older shader file without the uniform is
+	 * in use. */
+	glUniform1f(glGetUniformLocation(shader_prog, "hurt"), amount);
+}
+
 void gfx_cull_func(enum cull_func func) {
 	if(func != MODE_NONE) {
 		glEnable(GL_CULL_FACE);

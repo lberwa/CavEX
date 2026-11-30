@@ -56,6 +56,7 @@ enum client_rpc_type {
 	CRPC_CREATIVE_SAVED_SLOT,
 	CRPC_PORTAL_LOADING, /* Ladescreen für diesen Spieler zeigen (Portal-Wechsel) */
 	CRPC_PLAYER_ANIMATION,
+	CRPC_PLAYER_KNOCKBACK, /* add an impulse to the local player (explosions) */
 };
 
 #ifdef SPLITSCREEN
@@ -187,6 +188,9 @@ struct client_rpc {
 			uint8_t player_id;
 			bool digging;
 		} player_animation;
+		struct {
+			vec3 vel; /* blocks per tick, added to the player's velocity */
+		} player_knockback;
 	} payload;
 };
 

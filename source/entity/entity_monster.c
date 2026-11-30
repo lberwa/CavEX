@@ -56,7 +56,11 @@
 #define CREEPER_ACCEL            0.10f    // same acceleration as normal walking
 #define CREEPER_MAX_SPEED        0.12f    // same practical speed as walking
 #define CREEPER_WANDER_INTERVAL  20      // ticks between direction changes
-#define GRAVITY                  2.00f   // gravity per tick
+#define GRAVITY                  0.08f   // gravity per tick, same as the player
+/* Jump start velocity. The jump is set before gravity and drag are applied in
+ * the same tick, so 0.51 reaches the player's 0.42 on the first real move
+ * ((0.51 - 0.08) * 0.98 = 0.42) and clears a one-block step the same way. */
+#define MOB_JUMP_VELOCITY        0.51f
 #define UNSTUCK_MOVE             0.01f   // slight upward nudge if stuck
 #define YAW_SMOOTH_FACTOR        0.20f    // smoothing factor [0..1]
 
@@ -71,6 +75,16 @@
 
 #define MOB_TARGET_RANGE           16.0f
 #define CREEPER_IGNITE_RANGE       3.0f
+/* Out of range the fuse recovers one tick of remaining time every this many
+ * server ticks, i.e. a full charge takes 2 * CREEPER_FUSE_TICKS ticks to
+ * discharge. */
+#define CREEPER_DISCHARGE_INTERVAL 2
+/* Soft player/mob resistance, see monster_player_push(). */
+#define PLAYER_PUSH_RADIUS         1.1f  /* blocks, centre to centre */
+#define PLAYER_PUSH_MAX_SPEED      0.30f /* blocks per tick when overlapping */
+/* Soft mob/mob resistance, see monster_mob_push(). Mobs are about 0.6 wide. */
+#define MOB_PUSH_RADIUS            0.8f
+#define MOB_PUSH_MAX_SPEED         0.12f
 
 /* A player's stored y is the EYE position (see entity_local_player.c), so the
  * feet -- and the floor block to path toward -- are EYE_HEIGHT lower. Using the
@@ -633,7 +647,9 @@ static bool mob_has_ground_ahead(struct entity* e, float dx, float dz) {
         struct block_data ground;
         if(!entity_get_block(e, x, y - depth, z, &ground))
             return false;
-        if(blocks[ground.type] && !blocks[ground.type]->can_see_through)
+        /* Collision, not transparency: leaves and glass are see-through but
+         * solid to walk on. */
+        if(mob_block_is_solid(e, x, y - depth, z))
             return true;
     }
     return false;
@@ -649,7 +665,7 @@ static int mob_ground_depth(struct entity* e, float x, float z, int y) {
         struct block_data ground;
         if(!entity_get_block(e, bx, y - depth, bz, &ground))
             return -1;
-        if(blocks[ground.type] && !blocks[ground.type]->can_see_through)
+        if(mob_block_is_solid(e, bx, y - depth, bz))
             return depth;
     }
     return -1;
@@ -765,6 +781,204 @@ static bool client_tick_creeper(struct entity* e) {
     return false;
 }
 
+/* One server tick of the knockback hop. Returns true while it is active; the
+ * caller then skips its own walking and speed limit so the push is not
+ * clamped away. The hop itself is plain physics: the hit sets an upward
+ * velocity (KNOCKBACK_HOP_VELOCITY) and gravity does the rest. */
+static bool monster_knockback_step(struct entity* e) {
+    if(e->data.monster.knockback_time <= 0)
+        return false;
+
+    e->data.monster.knockback_time--;
+    return true;
+}
+
+/* Fall damage. Call right after the mob's vertical move, where on_ground is
+ * valid for this tick. height is the mob's height, used for the water check:
+ * landing in water, or being in it, resets the fall without damage. */
+static void monster_fall_damage(struct entity* e, struct server_local* s,
+                                float height) {
+    assert(e && s);
+
+    if(e->data.monster.fall_peak_y < -1.0e8f)
+        e->data.monster.fall_peak_y = e->pos[1];
+
+    if(mob_is_in_water(e, height)) {
+        e->data.monster.fall_peak_y = e->pos[1];
+        return;
+    }
+
+    if(!e->on_ground) {
+        if(e->pos[1] > e->data.monster.fall_peak_y)
+            e->data.monster.fall_peak_y = e->pos[1];
+        return;
+    }
+
+    int blocks = (int)(e->data.monster.fall_peak_y - e->pos[1]);
+    e->data.monster.fall_peak_y = e->pos[1];
+
+    if(blocks <= FALL_FREE_BLOCKS || e->health <= 0)
+        return;
+
+    e->health -= (short)(FALL_DAMAGE_PER_BLOCK * (blocks - FALL_FREE_BLOCKS));
+    sound_play_at(pcm_fall_big, e->pos[0], e->pos[1], e->pos[2]);
+
+    /* Red flash on the client copy, like after a hit. */
+    struct entity** ce = dict_entity_get(gstate.entities, e->id);
+    if(ce && *ce && (*ce)->type == ENTITY_MONSTER)
+        (*ce)->data.monster.hurt_time = HURT_FLASH_TICKS;
+}
+
+/* Shared by the player and mob push: pushes the mob along the unit vector
+ * (ax, az) pointing away from the other party. t is 0 at the edge of the push
+ * radius and 1 on top of each other. The push grows with t squared up to
+ * max_speed (blocks per tick). The mob's own movement towards the other party
+ * is cancelled progressively and fully once t * block_gain reaches 1. */
+static void monster_block_inward(struct entity* e, float ax, float az, float t,
+                                 float block_gain) {
+    float inward = -(e->vel[0] * ax + e->vel[2] * az);
+    if(inward > 0.0f) {
+        float block = fminf(1.0f, t * block_gain);
+        e->vel[0] += ax * inward * block;
+        e->vel[2] += az * inward * block;
+    }
+}
+
+static void monster_apply_push(struct entity* e, float ax, float az, float t,
+                               float block_gain, float max_speed) {
+    monster_block_inward(e, ax, az, t, block_gain);
+
+    float push = max_speed * t * t;
+    e->vel[0] += ax * push;
+    e->vel[2] += az * push;
+}
+
+/* Soft resistance between a player and a mob. Only the mob is affected; the
+ * player is never blocked, so a fast player can still run through it.
+ *  - Inside PLAYER_PUSH_RADIUS the mob is pushed away from the player. The
+ *    push grows quadratically the closer the player gets, up to
+ *    PLAYER_PUSH_MAX_SPEED (blocks per tick) when they overlap.
+ *  - The mob's own walking towards the player is cancelled progressively, and
+ *    completely at half the radius, so it cannot walk through the player by
+ *    itself.
+ * A walking player (~0.22 blocks/tick) therefore keeps pushing the mob ahead
+ * of them, while a sprinting player (~0.28) catches up and passes. Call after
+ * the mob's own movement and speed limit, so the push is not clamped away. */
+static void monster_player_push(struct entity* e,
+                                const struct server_local* s) {
+    assert(e && s);
+
+    for(int pid = 0; pid < MAX_SERVER_PLAYERS; pid++) {
+        const struct server_player* player = &s->players[pid];
+        if(!player->has_pos || !player->finished_loading
+           || (void*)PWORLD(s, pid) != e->world)
+            continue;
+
+        float dx = e->pos[0] - (float)player->x;
+        float dz = e->pos[2] - (float)player->z;
+        float dy = (float)player->y - e->pos[1];
+        float d = sqrtf(dx * dx + dz * dz);
+        if(d >= PLAYER_PUSH_RADIUS || fabsf(dy) > 2.3f)
+            continue;
+
+        /* Unit vector pointing from the player to the mob. */
+        float ax = 1.0f, az = 0.0f;
+        if(d > 0.001f) {
+            ax = dx / d;
+            az = dz / d;
+        }
+
+        float t = 1.0f - d / PLAYER_PUSH_RADIUS; /* 0 at the edge, 1 on top */
+        monster_apply_push(e, ax, az, t, 2.0f, PLAYER_PUSH_MAX_SPEED);
+    }
+}
+
+/* Same soft resistance between mobs, so they do not walk into each other.
+ * Every mob pushes itself away from the others in its own tick, which makes
+ * the effect mutual. Dying mobs are ignored. */
+static void monster_mob_push(struct entity* e, struct server_local* s) {
+    assert(e && s);
+
+    /* The pushes of all neighbours are summed first and the sum is capped at
+     * the strength of a single push. In a crowd the pushes from all sides
+     * largely cancel out, and the cap guarantees that a packed pen of mobs is
+     * never flung around or pushed through walls however many are inside. */
+    float sum_x = 0.0f, sum_z = 0.0f;
+
+    dict_entity_it_t it;
+    dict_entity_it(it, s->entities);
+    while(!dict_entity_end_p(it)) {
+        struct entity* o = dict_entity_ref(it)->value;
+        dict_entity_next(it);
+
+        if(!o || o == e || o->type != ENTITY_MONSTER || o->world != e->world
+           || o->health <= 0 || o->data.monster.death_time > 0)
+            continue;
+
+        float dx = e->pos[0] - o->pos[0];
+        float dz = e->pos[2] - o->pos[2];
+        float dy = e->pos[1] - o->pos[1];
+        float d = sqrtf(dx * dx + dz * dz);
+        if(d >= MOB_PUSH_RADIUS || fabsf(dy) > 1.5f)
+            continue;
+
+        float ax, az;
+        if(d > 0.001f) {
+            ax = dx / d;
+            az = dz / d;
+        } else {
+            /* Exactly stacked: split along a fixed axis, decided by the ids so
+             * the two mobs pick opposite directions. */
+            ax = e->id < o->id ? 1.0f : -1.0f;
+            az = 0.0f;
+        }
+
+        float t = 1.0f - d / MOB_PUSH_RADIUS;
+        monster_block_inward(e, ax, az, t, 3.0f);
+        sum_x += ax * MOB_PUSH_MAX_SPEED * t * t;
+        sum_z += az * MOB_PUSH_MAX_SPEED * t * t;
+    }
+
+    float mag = sqrtf(sum_x * sum_x + sum_z * sum_z);
+    if(mag > MOB_PUSH_MAX_SPEED) {
+        sum_x *= MOB_PUSH_MAX_SPEED / mag;
+        sum_z *= MOB_PUSH_MAX_SPEED / mag;
+    }
+    e->vel[0] += sum_x;
+    e->vel[2] += sum_z;
+}
+
+/* Soft collision with players and other mobs. */
+static void monster_push_apart(struct entity* e, struct server_local* s) {
+    monster_player_push(e, s);
+    monster_mob_push(e, s);
+}
+
+/* Server-side death handling shared by all mobs; call when health <= 0 and
+ * return false afterwards. On the first call the loot drops and the client copy
+ * starts its tip-over animation; the entity is removed once the animation has
+ * finished, with a little smoke where it was. */
+static void monster_server_death(struct entity* e, struct server_local* s,
+                                 vec3 center) {
+    assert(e && s);
+
+    e->vel[0] = 0.0f;
+    e->vel[2] = 0.0f;
+
+    if(e->data.monster.death_time <= 0) {
+        e->data.monster.death_time = DEATH_TOTAL_TICKS;
+        server_local_spawn_item(center, &e->drop_item, true, s);
+
+        struct entity** ce = dict_entity_get(gstate.entities, e->id);
+        if(ce && *ce && (*ce)->type == ENTITY_MONSTER)
+            (*ce)->data.monster.death_time = DEATH_TOTAL_TICKS;
+    } else if(--e->data.monster.death_time <= 0) {
+        particle_spawn_dim = gstate.player_dims[gstate_active_player()];
+        particle_generate_smoke(center, 0.5f);
+        e->delay_destroy = 0;
+    }
+}
+
 // Server-side creeper logic
 static bool server_tick_creeper(struct entity* e, struct server_local* s) {
     assert(e && s);
@@ -781,8 +995,7 @@ static bool server_tick_creeper(struct entity* e, struct server_local* s) {
     if(e->health <= 0) {
         e->data.monster.fuse = -1;
         e->ai_state = AI_IDLE;
-        e->delay_destroy = 0;
-        server_local_spawn_item(center, &e->drop_item, true, s);
+        monster_server_death(e, s, center);
         return false;
     }
 
@@ -814,24 +1027,37 @@ static bool server_tick_creeper(struct entity* e, struct server_local* s) {
                (unsigned)e->id,
                e->data.monster.fuse);
 #endif
-        /* The fuse only completes while the player remains close. */
-        if(!has_target
-           || target_distance_sq > CREEPER_IGNITE_RANGE * CREEPER_IGNITE_RANGE) {
-            e->data.monster.fuse = -1;
+        /* The fuse only burns down while the player remains close. When the
+         * player moves away it discharges slowly (the remaining time grows
+         * back) instead of resetting at once, so stepping out and back in
+         * continues from where it was. */
+        bool in_ignite_range = e->data.monster.lit
+            || (has_target
+                && target_distance_sq
+                       <= CREEPER_IGNITE_RANGE * CREEPER_IGNITE_RANGE);
+
+        if(!in_ignite_range) {
+            if(s->world_time % CREEPER_DISCHARGE_INTERVAL == 0
+               && ++e->data.monster.fuse >= CREEPER_FUSE_TICKS)
+                e->data.monster.fuse = -1; /* fully discharged */
             e->ai_state = AI_CHASE;
-        } else if(e->data.monster.detour_time <= 0) {
-            if(!mob_set_path_direction(e,
-                    (int)floorf(e->pos[0] + target_dx),
-                    MOB_TARGET_FLOOR_Y(s->players[target_pid].y),
-                    (int)floorf(e->pos[2] + target_dz),
-                    e->data.monster.direction, &nav_active))
-                mob_set_direction(target_dx, target_dz,
-                                  e->data.monster.direction);
+        } else {
+            e->ai_state = AI_FUSE;
+
+            if(has_target && e->data.monster.detour_time <= 0) {
+                if(!mob_set_path_direction(e,
+                        (int)floorf(e->pos[0] + target_dx),
+                        MOB_TARGET_FLOOR_Y(s->players[target_pid].y),
+                        (int)floorf(e->pos[2] + target_dz),
+                        e->data.monster.direction, &nav_active))
+                    mob_set_direction(target_dx, target_dz,
+                                      e->data.monster.direction);
+            }
+
+            particle_generate_explosion_smoke(center, 2.0f);
         }
 
-        particle_generate_explosion_smoke(center, 2.0f);
-
-        if (e->data.monster.fuse >= 0
+        if (in_ignite_range && e->data.monster.fuse >= 0
             && --e->data.monster.fuse == 0) {
             // explosie
             particle_generate_explosion_flash(center, 3.0f);
@@ -875,15 +1101,20 @@ static bool server_tick_creeper(struct entity* e, struct server_local* s) {
         }
     }
 
-    if(!path_found && e->data.monster.jump_hold <= 0)
+    if(!path_found && e->data.monster.jump_hold <= 0
+       && e->data.monster.knockback_time <= 0)
         mob_avoid_drop(e);
-    entity_move_in_direction(e, CREEPER_ACCEL, e->data.monster.direction);
-    entity_clamp_speed(e, CREEPER_MAX_SPEED);
+    if(!monster_knockback_step(e)) {
+        entity_move_in_direction(e, CREEPER_ACCEL, e->data.monster.direction);
+        entity_clamp_speed(e, CREEPER_MAX_SPEED);
+    }
+    monster_push_apart(e, s);
 
     entity_try_unstuck(e, make_creeper_bbox);
 
     bool collision_xz = false;
     entity_try_move_axis(e, 1, make_creeper_bbox_ret, &collision_xz, &e->on_ground);
+    monster_fall_damage(e, s, 1.7f);
 #ifdef FIND_MOB_PATH_DEBUG
     bool jumped = false;
 #endif
@@ -891,7 +1122,7 @@ static bool server_tick_creeper(struct entity* e, struct server_local* s) {
 #ifdef FIND_MOB_PATH_DEBUG
         jumped = 
 #endif
-            entity_try_auto_jump(e, 4.0f, 0.01f);
+            entity_try_auto_jump(e, MOB_JUMP_VELOCITY, 0.01f);
         
 #ifdef FIND_MOB_PATH_DEBUG
     bool recentered = false;
@@ -916,7 +1147,7 @@ static bool server_tick_creeper(struct entity* e, struct server_local* s) {
     if(collision_xz && has_target && e->on_ground
        && !mob_block_is_solid(e, ahead_x, feet_y + 1, ahead_z)
        && mob_block_is_solid(e, ahead_x, feet_y, ahead_z)) {
-        e->vel[1] = 4.0f;
+        e->vel[1] = MOB_JUMP_VELOCITY;
         step_jump = true;
 #ifdef FIND_MOB_PATH_DEBUG
         jumped = true;
@@ -1033,8 +1264,7 @@ static bool server_tick_zombie(struct entity* e, struct server_local* s) {
 
     vec3 center = {e->pos[0], e->pos[1], e->pos[2]};
     if(e->health <= 0) {
-        e->delay_destroy = 0;
-        server_local_spawn_item(center, &e->drop_item, true, s);
+        monster_server_death(e, s, center);
         return false;
     }
 
@@ -1064,13 +1294,15 @@ static bool server_tick_zombie(struct entity* e, struct server_local* s) {
         mob_avoid_drop(e);
     entity_move_in_direction(e, 0.18f, e->data.monster.direction);
     entity_clamp_speed(e, 0.20f);
+    monster_push_apart(e, s);
     entity_try_unstuck(e, make_creeper_bbox);
 
     bool collision_xz = false;
     entity_try_move_axis(e, 1, make_creeper_bbox_ret, &collision_xz,
                          &e->on_ground);
+    monster_fall_damage(e, s, 1.7f);
     if(e->on_ground)
-        entity_try_auto_jump(e, 4.0f, 0.01f);
+        entity_try_auto_jump(e, MOB_JUMP_VELOCITY, 0.01f);
 
     entity_try_move_axis(e, 0, make_creeper_bbox_ret, &collision_xz,
                          &e->on_ground);
@@ -1144,14 +1376,9 @@ static bool server_tick_pig(struct entity* e, struct server_local* s) {
 
     vec3 center = { e->pos[0], e->pos[1], e->pos[2] };
 
-    // dead: pigs don't have a fuse, remove immediately when health <= 0
+    // dead: pigs don't have a fuse, start the death animation
     if (e->health <= 0) {
-        e->delay_destroy = 0;
-        server_local_spawn_item(center,
-                    &e->drop_item,
-                    true,
-                    s
-        );
+        monster_server_death(e, s, center);
         return false;
     }
 
@@ -1188,16 +1415,20 @@ static bool server_tick_pig(struct entity* e, struct server_local* s) {
     }
 
     mob_avoid_drop(e);
-    entity_move_in_direction(e, PIG_ACCEL, e->data.monster.direction);
-    entity_clamp_speed(e, PIG_MAX_SPEED);
+    if(!monster_knockback_step(e)) {
+        entity_move_in_direction(e, PIG_ACCEL, e->data.monster.direction);
+        entity_clamp_speed(e, PIG_MAX_SPEED);
+    }
+    monster_push_apart(e, s);
 
     entity_try_unstuck(e, make_pig_bbox);
 
     bool collision_xz = false;
     entity_try_move_axis(e, 1, make_pig_bbox_ret, &collision_xz, &e->on_ground);
+    monster_fall_damage(e, s, 1.2f);
 
     if(e->on_ground)
-        entity_try_auto_jump(e, 4.0f, 0.01f);
+        entity_try_auto_jump(e, MOB_JUMP_VELOCITY, 0.01f);
 
     entity_try_move_axis(e, 0, make_pig_bbox_ret, &collision_xz, &e->on_ground);
     entity_try_move_axis(e, 2, make_pig_bbox_ret, &collision_xz, &e->on_ground);
@@ -1284,12 +1515,7 @@ static bool server_tick_sheep(struct entity* e, struct server_local* s) {
     
     // dead
     if (e->health <= 0) {
-        e->delay_destroy = 0;
-        server_local_spawn_item(center,
-                    &e->drop_item,
-                    true,
-                    s
-        );
+        monster_server_death(e, s, center);
         return false;
     }
 
@@ -1332,16 +1558,20 @@ static bool server_tick_sheep(struct entity* e, struct server_local* s) {
     }
 
     mob_avoid_drop(e);
-    entity_move_in_direction(e, SHEEP_ACCEL, e->data.monster.direction);
-    entity_clamp_speed(e, SHEEP_MAX_SPEED);
+    if(!monster_knockback_step(e)) {
+        entity_move_in_direction(e, SHEEP_ACCEL, e->data.monster.direction);
+        entity_clamp_speed(e, SHEEP_MAX_SPEED);
+    }
+    monster_push_apart(e, s);
 
     entity_try_unstuck(e, make_sheep_bbox);
 
     bool collision_xz = false;
     entity_try_move_axis(e, 1, make_sheep_bbox_ret, &collision_xz, &e->on_ground);
+    monster_fall_damage(e, s, 1.2f);
 
     if(e->on_ground)
-        entity_try_auto_jump(e, 4.0f, 0.01f);
+        entity_try_auto_jump(e, MOB_JUMP_VELOCITY, 0.01f);
 
     entity_try_move_axis(e, 0, make_sheep_bbox_ret, &collision_xz, &e->on_ground);
     entity_try_move_axis(e, 2, make_sheep_bbox_ret, &collision_xz, &e->on_ground);
@@ -1400,6 +1630,13 @@ static bool entity_client_tick(struct entity* e) {
     }
 
     if (e->type == ENTITY_MONSTER) {
+        if (e->data.monster.hurt_time > 0)
+            e->data.monster.hurt_time--;
+        // Stay at 1 instead of 0: the server removes the entity, and a value of
+        // 0 would draw it upright for a moment before that happens.
+        if (e->data.monster.death_time > 1)
+            e->data.monster.death_time--;
+
         switch (e->data.monster.id) {
             case MONSTER_CREEPER : return client_tick_creeper(e);
             case MONSTER_ZOMBIE  : return client_tick_creeper(e);
@@ -1430,9 +1667,30 @@ static void entity_render(struct entity* e, mat4 view, float td) {
     entity_get_block(e, floorf(p[0]), floorf(p[1]), floorf(p[2]), &blk);
     render_entity_update_light((blk.torch_light << 4) | blk.sky_light);
 
+    float hurt = (float)e->data.monster.hurt_time / (float)HURT_FLASH_TICKS;
+
     mat4 model, mv;
     glm_translate_make(model, p);
+
+    if (e->data.monster.death_time > 0) {
+        // tip over sideways (0..90 degrees) and stay red until removed
+        float t = ((float)(DEATH_TOTAL_TICKS - e->data.monster.death_time) + td)
+                  / (float)DEATH_FALL_TICKS;
+        t = glm_clamp(t, 0.0f, 1.0f);
+        t = t * t * (3.0f - 2.0f * t);
+        glm_translate(model, (vec3){0.0f, 0.28f * t, 0.0f});
+        // Roll about the mob's forward axis so it always falls onto its own
+        // left side, whichever way it is facing. The body model is turned by
+        // (yaw - 90 deg), which makes its forward axis (sin yaw, 0, cos yaw).
+        vec3 forward = {sinf(bodyYaw), 0.0f, cosf(bodyYaw)};
+        glm_rotate(model, glm_rad(-90.0f * t), forward);
+        hurt = 1.0f;
+    }
+
     glm_mat4_mul(view, model, mv);
+
+    // red hit flash, fades out over HURT_FLASH_TICKS client ticks
+    gfx_hurt_flash(hurt);
 
     switch (e->data.monster.id) {
         case MONSTER_CREEPER:
@@ -1458,6 +1716,8 @@ static void entity_render(struct entity* e, mat4 view, float td) {
             break;
     }
 
+    gfx_hurt_flash(0.0f);
+
     // shadow, doesn't seem to work currently
     struct AABB shadow_bb;
     aabb_setsize_centered(&shadow_bb, 0.25f, 0.25f, 0.25f);
@@ -1482,6 +1742,18 @@ bool onLeftClick(struct entity *e) {
         .payload.entity_attack.entity_id = e->id,
     });
 
+    return true;
+}
+
+/* Right click with flint and steel: ask the server to light the fuse. */
+static bool onRightClick_creeper(struct entity* e, struct item_data* held) {
+    if (!e || !held || held->id != ITEM_FLINT_STEEL)
+        return false;
+
+    svin_rpc_send(&(struct server_rpc){
+        .type = SRPC_ENTITY_IGNITE,
+        .payload.entity_ignite.entity_id = e->id,
+    });
     return true;
 }
 
@@ -1512,6 +1784,11 @@ void entity_monster(uint32_t id,
     e->data.monster.debug_target_y = INT_MIN;
     e->data.monster.debug_target_z = INT_MIN;
     e->data.monster.detour_time = 0;
+    e->data.monster.hurt_time = 0;
+    e->data.monster.death_time = 0;
+    e->data.monster.knockback_time = 0;
+    e->data.monster.lit = false;
+    e->data.monster.fall_peak_y = -1e9f;
     e->data.monster.nav = NULL;
     e->data.monster.bfs_lock = 0;
     e->data.monster.jump_hold = 0;
@@ -1548,7 +1825,7 @@ void entity_monster(uint32_t id,
             e->drop_item = (struct item_data){ .id = ITEM_GUNPOWDER, .durability = 0, .count = 1 };
             e->getBoundingBox = getBoundingBox_creeper;
             e->data.monster.fuse = -1;
-            e->onRightClick = NULL;
+            e->onRightClick = onRightClick_creeper;
             break;
         case ANIMAIL_PIG:
             e->name = "Pig";

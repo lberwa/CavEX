@@ -103,6 +103,9 @@ void gfx_depth_range(float depth_near, float depth_far);
 void gfx_depth_func(enum depth_func func);
 void gfx_texture(bool enable);
 void gfx_lighting(bool enable);
+/* Red hit flash for lit geometry (entities): 0.0 = off, 1.0 = fully red.
+ * Must be reset to 0.0 after drawing the entity. */
+void gfx_hurt_flash(float amount);
 void gfx_cull_func(enum cull_func func);
 void gfx_scissor(bool enable, uint32_t x, uint32_t y, uint32_t width,
 				 uint32_t height);

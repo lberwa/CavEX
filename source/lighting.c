@@ -110,6 +110,17 @@ void lighting_update_at_block(
 		struct lighting_update_entry current;
 		stack_pop(&queue, &current);
 
+		/* Allow this block to be queued again: a neighbour processed later may
+		 * still change its light. Only duplicates *while queued* are avoided. */
+		{
+			int dx = current.x - origin.x + radius;
+			int dy = current.y - origin.y + radius;
+			int dz = current.z - origin.z + radius;
+			queued[(size_t)dx + (size_t)dy * (size_t)side
+				   + (size_t)dz * (size_t)side * (size_t)side]
+				= 0;
+		}
+
 		uint8_t column_height;
 		struct block_data old;
 		bool old_exists = get_block(user, current.x, current.y, current.z, &old,

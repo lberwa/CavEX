@@ -53,6 +53,21 @@ struct server_local;
 struct AABB;
 
 
+#define HURT_FLASH_TICKS 10
+/* Death: the mob keeps existing for DEATH_TOTAL_TICKS, tipping over sideways
+ * during the first DEATH_FALL_TICKS and staying red. */
+#define DEATH_TOTAL_TICKS 30
+#define DEATH_FALL_TICKS 8
+/* Hit knockback for animals: a short hop away from the attacker. */
+#define KNOCKBACK_TICKS 9
+#define KNOCKBACK_SPEED 0.5f
+#define KNOCKBACK_HOP_VELOCITY 0.3f
+/* Fall damage: like the player, falls of 3 blocks or less are free, every
+ * further block costs 10% of the mob's 20 health. */
+#define CREEPER_LIGHTER_FUSE_TICKS 10 /* 0.5 s at 20 TPS */
+#define FALL_FREE_BLOCKS 3
+#define FALL_DAMAGE_PER_BLOCK 2
+
 struct entity {
 	uint32_t id;
 	bool on_server;
@@ -119,6 +134,18 @@ struct entity {
 			int id;
 			int frame;
 			int frame_time_left;
+			/* Client ticks left of the red hit flash (0 = none). */
+			int hurt_time;
+			/* Ticks left of the death animation (0 = alive). The server
+			 * copy counts it to know when to remove the entity, the client
+			 * copy uses it to draw the animation. */
+			int death_time;
+			/* Server ticks left of the hit knockback hop (0 = none). */
+			int knockback_time;
+			/* Highest y reached since the mob last stood on the ground; the
+			 * fall damage is the distance from here to the landing point.
+			 * Below -1e8 means not initialised yet. */
+			float fall_peak_y;
 			int step_sound_cooldown;
 				vec2 direction;
 				int direction_time;
@@ -151,6 +178,9 @@ struct entity {
 				float body_yaw;
 		    float head_yaw;
 		    int fuse;
+		    /* Lit with flint and steel: the fuse burns down no matter how far
+		     * the player is, instead of discharging. */
+		    bool lit;
 			bool shared;
 			bool shared_now;
 		} monster;

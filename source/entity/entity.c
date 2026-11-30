@@ -626,7 +626,7 @@ void entity_apply_gravity(struct entity* e, float gravity) {
 void entity_apply_friction(struct entity* e, float slip) {
     e->vel[0] *= slip * 0.8f;
     e->vel[2] *= slip * 0.8f;
-    e->vel[1] *= 0.9f;
+    e->vel[1] *= 0.98f;
 }
 
 void entity_apply_gravity_and_friction(struct entity* e, float gravity, float slip_ground, float slip_air) {
@@ -634,7 +634,7 @@ void entity_apply_gravity_and_friction(struct entity* e, float gravity, float sl
     float slip = e->on_ground ? slip_ground : slip_air;
     e->vel[0] *= slip * 0.8f;
     e->vel[2] *= slip * 0.8f;
-    e->vel[1] *= 0.9f;
+    e->vel[1] *= 0.98f;
     e->on_ground = false;
 }
 

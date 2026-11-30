@@ -52,6 +52,7 @@ enum server_rpc_type {
 	SRPC_BOAT_CONTROL,
 	SRPC_ITEM_USE, /* right-click use with no block/entity target (e.g. milk) */
 	SRPC_PLAYER_ANIMATION,
+	SRPC_ENTITY_IGNITE, /* light a creeper's fuse with flint and steel */
 };
 
 #ifdef SPLITSCREEN
@@ -120,6 +121,9 @@ struct server_rpc {
 		struct {
 			uint32_t entity_id;
 		} entity_attack;
+		struct {
+			uint32_t entity_id;
+		} entity_ignite;
 		struct {
 			uint8_t target_player_id;
 		} player_attack;
