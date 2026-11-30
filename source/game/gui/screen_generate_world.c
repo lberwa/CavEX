@@ -29,10 +29,7 @@ static void screen_gworld_reset(struct screen* s, int width, int height) {
 	input_pointer_enable(true);
 
 	gstate_set_capture_input_all(false);
-	gstate.gen_debug.built = 0;
-	gstate.gen_debug.chunks_per_sec = 0.0f;
-	gstate.gen_debug.percent = 0;
-	gstate.gen_debug.active = false;
+	server_stats_reset_gen();
 
 	/* wait for a fresh "world ready" signal; a stale world_loaded from a
 	 * previous session would otherwise jump straight into the game */
@@ -56,9 +53,9 @@ static float screen_gworld_progress(void) {
 	if(target < 1)
 		target = 1;
 
-	float current = (float)gstate.gen_debug.built;
-	if(gstate.gen_debug.active)
-		current += (float)gstate.gen_debug.percent / 100.0f;
+	float current = (float)server_stats.gen.built;
+	if(server_stats.gen.active)
+		current += (float)server_stats.gen.percent / 100.0f;
 	float progress = current / (float)target;
 	if(progress < 0.0f)
 		progress = 0.0f;

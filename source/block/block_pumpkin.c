@@ -93,8 +93,8 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 						enum side on_side) {
 	int metadata = 0;
 	const uint8_t pid = s->active_player_id;
-	double dx = s->players[pid].x - (where->x + 0.5);
-	double dz = s->players[pid].z - (where->z + 0.5);
+	double dx = s->players[pid]->x - (where->x + 0.5);
+	double dz = s->players[pid]->z - (where->z + 0.5);
 
 	if(fabs(dx) > fabs(dz)) {
 		metadata = (dx >= 0) ? 3 : 1;
@@ -113,7 +113,7 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 	blk_info.block = &blk;
 
 	if(entity_local_player_block_collide(
-		   (vec3) {s->players[pid].x, s->players[pid].y, s->players[pid].z},
+		   (vec3) {s->players[pid]->x, s->players[pid]->y, s->players[pid]->z},
 		   &blk_info))
 		return false;
 

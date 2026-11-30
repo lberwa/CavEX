@@ -271,6 +271,7 @@ static void new_world_generate(void) {
 	rpc.type = SRPC_LOAD_WORLD;
 #ifdef SPLITSCREEN
 	rpc.player_id = 0;
+	rpc.payload.load_world.num_players = (uint8_t)splitscreen_player_count();
 #endif
 	string_init_set_str(rpc.payload.load_world.name, path);
 	rpc.payload.load_world.find_spawn = true; /* new world -> snap spawn to ground */

@@ -221,6 +221,8 @@ static void screen_sworld_update(struct screen* s, float dt) {
 			rpc.type = SRPC_LOAD_WORLD;
 #ifdef SPLITSCREEN
 			rpc.player_id = 0;
+			rpc.payload.load_world.num_players
+				= (uint8_t)splitscreen_player_count();
 #endif
 			string_init_set(rpc.payload.load_world.name, opt.path);
 			svin_rpc_send(&rpc);

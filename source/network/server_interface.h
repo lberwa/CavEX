@@ -53,6 +53,8 @@ enum server_rpc_type {
 	SRPC_ITEM_USE, /* right-click use with no block/entity target (e.g. milk) */
 	SRPC_PLAYER_ANIMATION,
 	SRPC_ENTITY_IGNITE, /* light a creeper's fuse with flint and steel */
+	SRPC_CLIENT_SETTINGS, /* per-player client settings, sent on change */
+	SRPC_SERVER_CONFIG,   /* host-only server tuning (ignored from remote) */
 };
 
 #ifdef SPLITSCREEN
@@ -87,7 +89,17 @@ struct server_rpc {
 		struct {
 			string_t name;
 			bool find_spawn; /* new world: place spawn on solid ground */
+			uint8_t num_players; /* local players of this client (0 = keep) */
 		} load_world;
+		struct {
+			uint8_t view_distance;     /* requested view distance in chunks */
+			uint8_t num_local_players; /* split-screen players of this client */
+			bool no_damage;            /* debug fast-move: disable damage */
+		} client_settings;
+		struct {
+			int chunk_build_per_tick;
+			int chunk_build_budget_ms;
+		} server_config;
 		struct {
 			w_coord_t x, y, z;
 			enum side side;
@@ -120,6 +132,10 @@ struct server_rpc {
 		} window_close;
 		struct {
 			uint32_t entity_id;
+			/* Client-side position of the entity. Minecarts and boats are
+			 * simulated on the client (no server->client entity sync yet), so
+			 * the server uses this for the drop position. */
+			float pos[3];
 		} entity_attack;
 		struct {
 			uint32_t entity_id;

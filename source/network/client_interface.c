@@ -41,6 +41,7 @@
 #include "../particle.h"
 #include "../platform/thread.h"
 #include "../sound/sound.h"
+#include "../sound/block_sound.h"
 #include "server_interface.h"
 #include "server_local.h"
 
@@ -615,6 +616,66 @@ void clin_process(struct client_rpc* call) {
 				lp->on_ground = false;
 			}
 		} break;
+		case CRPC_PLAY_SOUND: {
+			float* sp = call->payload.play_sound.pos;
+			float vol = call->payload.play_sound.volume;
+			enum block_type bt = (enum block_type)call->payload.play_sound.id;
+			switch(call->payload.play_sound.kind) {
+				case SOUND_EVENT_PCM:
+					if(call->payload.play_sound.positional)
+						sound_play_at_vol(
+							(enum pcm_sound)call->payload.play_sound.id,
+							sp[0], sp[1], sp[2], vol);
+					else
+						sound_play((enum pcm_sound)call->payload.play_sound.id);
+					break;
+				case SOUND_EVENT_BLOCK_DIG:
+					play_dig_sound_at(bt, sp[0], sp[1], sp[2], vol);
+					break;
+				case SOUND_EVENT_BLOCK_PLACE:
+					play_place_sound_at(bt, sp[0], sp[1], sp[2], vol);
+					break;
+				case SOUND_EVENT_BLOCK_STEP:
+					play_step_sound_at(bt, sp[0], sp[1], sp[2], vol);
+					break;
+			}
+		} break;
+		case CRPC_PORTAL_TICKS:
+			if(pid < 4)
+				gstate.portal_ticks_display[pid]
+					= call->payload.portal_ticks.ticks;
+			break;
+		case CRPC_ENTITY_DEATH: {
+			struct entity** eptr = dict_entity_get(
+				gstate.entities, call->payload.entity_death.entity_id);
+			if(eptr && *eptr && (*eptr)->type == ENTITY_MONSTER)
+				(*eptr)->data.monster.death_time = DEATH_TOTAL_TICKS;
+		} break;
+		case CRPC_PARTICLES:
+			particle_spawn_dim = call->payload.particles.dimension;
+			switch(call->payload.particles.kind) {
+				case PARTICLE_EVENT_SMOKE:
+					particle_generate_smoke(call->payload.particles.pos,
+											call->payload.particles.intensity);
+					break;
+				case PARTICLE_EVENT_EXPLOSION_SMOKE:
+					particle_generate_explosion_smoke(
+						call->payload.particles.pos,
+						call->payload.particles.intensity);
+					break;
+				case PARTICLE_EVENT_EXPLOSION_FLASH:
+					particle_generate_explosion_flash(
+						call->payload.particles.pos,
+						call->payload.particles.intensity);
+					break;
+			}
+			break;
+		case CRPC_ENTITY_HURT: {
+			struct entity** eptr = dict_entity_get(
+				gstate.entities, call->payload.entity_hurt.entity_id);
+			if(eptr && *eptr && (*eptr)->type == ENTITY_MONSTER)
+				(*eptr)->data.monster.hurt_time = HURT_FLASH_TICKS;
+		} break;
 		case CRPC_SPAWN_ITEM: {
 			struct entity** e_ptr = dict_entity_safe_get(
 				gstate.entities, call->payload.spawn_item.entity_id);
@@ -845,8 +906,46 @@ void clin_init() {
 #endif
 }
 
+/* Report client settings the server needs (view distance, player count, debug
+ * flags) whenever they change. Not sent again until something changes; a full
+ * queue just retries next frame. */
+static void clin_send_settings(void) {
+	static int last_vd = -1, last_count = -1;
+	static bool last_no_damage = false;
+
+	int vd = gstate.settings.view_distance;
+#ifdef SPLITSCREEN
+	int count = splitscreen_player_count();
+#else
+	int count = 1;
+#endif
+#ifdef FAST_MOVING
+	bool no_damage = gstate.fast_moving;
+#else
+	bool no_damage = false;
+#endif
+	if(vd == last_vd && count == last_count && no_damage == last_no_damage)
+		return;
+
+	for(int i = 0; i < count; i++) {
+		if(!svin_rpc_try_send(&(struct server_rpc) {
+			   RPC_PLAYER_ID(i)
+			   .type = SRPC_CLIENT_SETTINGS,
+			   .payload.client_settings.view_distance = (uint8_t)vd,
+			   .payload.client_settings.num_local_players = (uint8_t)count,
+			   .payload.client_settings.no_damage = no_damage,
+		   }))
+			return; /* retry everything next frame */
+	}
+
+	last_vd = vd;
+	last_count = count;
+	last_no_damage = no_damage;
+}
+
 void clin_update() {
 	void* call;
+	clin_send_settings();
 	ptime_t update_start = time_get();
 	bool processed = false;
 	while(tchannel_receive(&clin_inbox, &call, false)) {

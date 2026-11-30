@@ -33,6 +33,7 @@
 #include "../network/server_local.h"
 #include "../network/server_interface.h"
 #include "../sound/sound.h"
+#include "../sound/block_sound.h"
 #include "../item/inventory.h"
 #include "entity.h"
 

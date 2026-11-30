@@ -40,6 +40,7 @@
 #include "../../network/server_interface.h"
 #include "../../network/server_local.h"
 #include "../../sound/sound.h"
+#include "../../sound/block_sound.h"
 #include "../../chunk_mesher.h"
 #include "../../world.h"
 #include "../../particle.h"
@@ -789,7 +790,7 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 	}
 
 	snprintf(str, sizeof(str), "server: %.1f TPS, tick %.1f ms (target 20 / 50)",
-	         gstate.stats.server_tps, gstate.stats.server_tick_ms);
+	         server_stats.tps, server_stats.tick_ms);
 	gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 7, str, GFX_GUI_SCALE * 8, true);
 
 	snprintf(str, sizeof(str), "mesher: %.0f builds/s, %.1f ms/build, queue %d/%d",
@@ -1032,15 +1033,15 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 	if(gstate.settings.debug) {
 		int sc = GFX_GUI_SCALE;
 		char gstr[96];
-		if(gstate.gen_debug.active) {
+		if(server_stats.gen.active) {
 			snprintf(gstr, sizeof(gstr), "gen %d%% (%d, %d) %.1f c/s built %lu",
-					 gstate.gen_debug.percent, gstate.gen_debug.chunk_x,
-					 gstate.gen_debug.chunk_z, gstate.gen_debug.chunks_per_sec,
-					 gstate.gen_debug.built);
+					 server_stats.gen.percent, server_stats.gen.chunk_x,
+					 server_stats.gen.chunk_z, server_stats.gen.chunks_per_sec,
+					 server_stats.gen.built);
 			//CAVEX_DEBUG_PRINTF(gstr); CAVEX_DEBUG_PRINTF("\n");
 		} else
 			snprintf(gstr, sizeof(gstr), "gen idle %.1f c/s built %lu",
-					 gstate.gen_debug.chunks_per_sec, gstate.gen_debug.built);
+					 server_stats.gen.chunks_per_sec, server_stats.gen.built);
 
 		int tw = gutil_font_width(gstr, 8 * sc);
 		int gx = width - tw - 4 * sc;
@@ -1065,8 +1066,8 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 		int bh = 2 * sc;
 		int bx = gx;
 		int by = gy + 9 * sc;
-		int fill = gstate.gen_debug.active
-			? bw * gstate.gen_debug.percent / 100
+		int fill = server_stats.gen.active
+			? bw * server_stats.gen.percent / 100
 			: 0;
 		gfx_texture(false);
 		gutil_texquad_col(bx, by, 0, 0, 0, 0, bw, bh, 64, 64, 64, 255);

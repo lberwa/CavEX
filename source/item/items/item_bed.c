@@ -31,7 +31,7 @@
 static bool onItemPlace(struct server_local* s, struct item_data* it,
                         struct block_info* where, struct block_info* on,
                         enum side on_side) {
-    struct server_player* player = &s->players[s->active_player_id];
+    struct server_player* player = s->players[s->active_player_id];
     float rx = glm_rad(player->rx);
     float look_x = -sinf(rx);
     float look_z = cosf(rx);

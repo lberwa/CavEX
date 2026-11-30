@@ -99,9 +99,9 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 		case SIDE_FRONT: metadata = 0; break;
 		case SIDE_TOP:
 		case SIDE_BOTTOM: {
-			const double dx = s->players[s->active_player_id].x
+			const double dx = s->players[s->active_player_id]->x
 				- (where->x + 0.5);
-			const double dz = s->players[s->active_player_id].z
+			const double dz = s->players[s->active_player_id]->z
 				- (where->z + 0.5);
 			if(fabs(dx) > fabs(dz))
 				metadata = dx >= 0 ? 3 : 2;
@@ -129,9 +129,9 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 	blk_info.block = &blk;
 
 	if(entity_local_player_block_collide(
-		   (vec3) {s->players[s->active_player_id].x,
-				   s->players[s->active_player_id].y,
-				   s->players[s->active_player_id].z},
+		   (vec3) {s->players[s->active_player_id]->x,
+				   s->players[s->active_player_id]->y,
+				   s->players[s->active_player_id]->z},
 		   &blk_info))
 		return false;
 

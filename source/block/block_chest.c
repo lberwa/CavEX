@@ -142,7 +142,7 @@ static void onRightClick(struct server_local* s, struct item_data* it,
 							 struct block_info* where, struct block_info* on,
 							 enum side on_side) {
 	const uint8_t pid = s->active_player_id;
-	struct server_player* player = &s->players[pid];
+	struct server_player* player = s->players[pid];
 	w_coord_t anchor_x = on->x;
 	w_coord_t anchor_z = on->z;
 	uint8_t window_type = WINDOW_TYPE_CHEST;
@@ -179,8 +179,8 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 						struct block_info* where, struct block_info* on,
 						enum side on_side) {
 	const uint8_t pid = s->active_player_id;
-	const double dx = s->players[pid].x - (where->x + 0.5);
-	const double dz = s->players[pid].z - (where->z + 0.5);
+	const double dx = s->players[pid]->x - (where->x + 0.5);
+	const double dz = s->players[pid]->z - (where->z + 0.5);
 	uint8_t metadata;
 
 	if(fabs(dx) > fabs(dz)) {
@@ -200,7 +200,7 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 	blk_info.block = &blk;
 
 	if(entity_local_player_block_collide(
-		   (vec3) {s->players[pid].x, s->players[pid].y, s->players[pid].z},
+		   (vec3) {s->players[pid]->x, s->players[pid]->y, s->players[pid]->z},
 		   &blk_info))
 		return false;
 

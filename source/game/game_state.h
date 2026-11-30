@@ -71,15 +71,6 @@ struct game_state {
 		bool bg_music_enabled;
 		bool creative_all_items;
 	} settings;
-	/* live chunk generation status, updated by the server thread for the debug
-	 * overlay (screen_ingame). */
-	struct {
-		bool active;       /* a chunk is currently being generated */
-		int percent;       /* progress 0..100 of the current chunk */
-		int chunk_x, chunk_z;
-		unsigned long built; /* chunks finished this session */
-		float chunks_per_sec; /* generated chunks/s while generator is busy */
-	} gen_debug;
 	sig_atomic_t quit;
 	struct random_gen rand_src;
 	struct config config_user;
@@ -87,10 +78,6 @@ struct game_state {
 		float dt, fps;
 		float dt_gpu, dt_vsync;
 		size_t chunks_rendered;
-		/* server-thread pacing (debug): work time of the last game tick and the
-		 * smoothed effective tick rate. On the Wii a tick > 50ms drops below the
-		 * 20 TPS target -> water/mobs run slow. Written from server_local_thread. */
-		float server_tick_ms, server_tps;
 		/* chunk-mesher-thread stats (debug). Written from chunk_mesher_local_thread. */
 		float mesher_ms_per_build;   /* geglättete ms pro Mesh-Build */
 		float mesher_builds_per_sec; /* geglättete Builds/s */

@@ -108,8 +108,8 @@ static uint16_t getTextureIndex(struct block_info* this, enum side side) {
 }
 
 static uint8_t lever_top_orientation(struct server_local* s, struct block_info* where) {
-	double dx = s->players[s->active_player_id].x - (where->x + 0.5);
-	double dz = s->players[s->active_player_id].z - (where->z + 0.5);
+	double dx = s->players[s->active_player_id]->x - (where->x + 0.5);
+	double dz = s->players[s->active_player_id]->z - (where->z + 0.5);
 	return fabs(dx) > fabs(dz) ? 5 : 6;
 }
 
@@ -141,9 +141,9 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 	blk_info.block = &blk;
 
 	if(entity_local_player_block_collide(
-		   (vec3) {s->players[s->active_player_id].x,
-				   s->players[s->active_player_id].y,
-				   s->players[s->active_player_id].z},
+		   (vec3) {s->players[s->active_player_id]->x,
+				   s->players[s->active_player_id]->y,
+				   s->players[s->active_player_id]->z},
 		   &blk_info))
 		return false;
 

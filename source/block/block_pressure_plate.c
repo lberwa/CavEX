@@ -137,8 +137,8 @@ static void onWorldTick(struct server_local* s, struct block_info* info) {
     if (!info->neighbours) return;
 	struct block_data cur = *info->block;
     bool onPlate = false;
-	for(int i = 0; i < MAX_SERVER_PLAYERS; i++) {
-		struct server_player* p = &s->players[i];
+	for(int i = 0; i < s->players_cap; i++) {
+		struct server_player* p = s->players[i];
 		if(!p->has_pos)
 			continue;
 

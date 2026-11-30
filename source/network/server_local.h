@@ -30,6 +30,7 @@
 #include "level_archive.h"
 #include "server_world.h"
 #include "../entity/entity.h"
+#include "client_interface.h"
 
 #define MAX_REGIONS 4
 /* obere Grenze in Chunks. Auf der Wii war 5 fuer 2-Spieler-Splitscreen NICHT
@@ -47,6 +48,8 @@
  * das Spiel stuerzt still ins HBC. Bei 1 ist ohnehin nur ~16 Bloecke Sicht, also
  * unspielbar -> Minimum 2 (= MAX_HIGH_DETAIL_VIEW_DISTANCE). */
 #define MIN_VIEW_DISTANCE 2
+/* used until the client reported its view distance (SRPC_CLIENT_SETTINGS) */
+#define SERVER_DEFAULT_VIEW_DISTANCE 3
 #define MAX_HIGH_DETAIL_VIEW_DISTANCE 2
 
 /* Harte Obergrenze gleichzeitig geladener Server-Chunks (Wii-RAM-Schutz).
@@ -153,6 +156,16 @@ struct noteblock_state {
 	bool powered;
 };
 
+struct server_placement_record {
+	bool valid;
+	uint32_t id;
+	w_coord_t x, y, z;
+	struct block_data old_block;
+	struct block_data new_block;
+	uint8_t slot;
+	struct item_data item_before;
+};
+
 struct server_player {
 	double x, y, z;
 	float rx, ry;
@@ -175,6 +188,9 @@ struct server_player {
 	float fall_distance;
 	bool creative;
 	int portal_ticks;
+	int portal_ticks_sent; /* last value sent via CRPC_PORTAL_TICKS */
+	struct server_placement_record last_placement;
+	int view_distance;     /* requested by the client (SRPC_CLIENT_SETTINGS) */
 	bool portal_pending_active;
 	int portal_pending_x, portal_pending_z;
 	/* Ticks seit Beginn des Ladescreens; garantiert eine Mindest-Anzeigedauer
@@ -192,24 +208,25 @@ struct server_player {
 /* Dimension-Index: 0 = Overworld, 1 = Nether */
 #define WDIM_IDX(dim) ((dim) == WORLD_DIM_NETHER ? 1 : 0)
 /* Welt des Spielers pid */
-#define PWORLD(s, pid) (&(s)->worlds[WDIM_IDX((s)->players[pid].dimension)])
+#define PWORLD(s, pid) (&(s)->worlds[WDIM_IDX((s)->players[pid]->dimension)])
 /* Welt des aktuell verarbeiteten Spielers */
 #define AWORLD(s) PWORLD(s, (s)->active_player_id)
 
-struct server_placement_record {
-	bool valid;
-	uint32_t id;
-	w_coord_t x, y, z;
-	struct block_data old_block;
-	struct block_data new_block;
-	uint8_t slot;
-	struct item_data item_before;
-};
 
 struct server_local {
 	struct random_gen rand_src;
-#define MAX_SERVER_PLAYERS 4
-	struct server_player players[MAX_SERVER_PLAYERS];
+	/* Player slots, indexed by player id. Each player is allocated on its own
+	 * so pointers to a player stay valid when the table grows; the number of
+	 * slots is unlimited (server_local_ensure_players). */
+	struct server_player** players;
+	int players_cap;
+	/* Number of active players (from SRPC_LOAD_WORLD / SRPC_CLIENT_SETTINGS).
+	 * The server never reads the client's gstate. */
+	int num_players;
+	bool debug_no_damage;
+	/* host tuning (SRPC_SERVER_CONFIG) */
+	int chunk_build_per_tick;
+	int chunk_build_budget_ms;
 	struct item_data creative_saved_items[CREATIVE_INVENTORY_SIZE];
 	// Player id of the RPC currently being processed (used by block/inventory
 	// callbacks that don't carry player context yet).
@@ -217,7 +234,6 @@ struct server_local {
 	bool placement_sync_pending;
 	uint32_t placement_sync_id;
 	uint8_t placement_sync_player_id;
-	struct server_placement_record last_placement[4];
 	/* Valid only while processing one placement callback. This prevents a
 	 * delayed placement packet from being checked against an unrelated later
 	 * player position. */
@@ -274,9 +290,43 @@ struct server_local {
 	int32_t fluid_hash[FLUID_HASH_SIZE];
 };
 
-void play_dig_sound_at(enum block_type type, float x, float y, float z, float vol_scale);
-void play_place_sound_at(enum block_type type, float x, float y, float z, float vol_scale);
-void play_step_sound_at(enum block_type type, float x, float y, float z, float vol_scale);
+/* Server statistics for the debug overlay and loading screens. Owned and
+ * written by the server thread; the UI only reads it while the server runs
+ * in-process (a remote server's stats are not visible). */
+struct server_stats {
+	struct {
+		bool active;         /* a chunk is currently being generated */
+		int percent;         /* progress 0..100 of the current chunk */
+		int chunk_x, chunk_z;
+		unsigned long built; /* chunks finished this session */
+		float chunks_per_sec; /* generated chunks/s while generator is busy */
+	} gen;
+	/* work time of the last game tick and the smoothed effective tick rate */
+	float tick_ms, tps;
+};
+
+extern struct server_stats server_stats;
+void server_stats_reset_gen(void);
+
+/* Ask the client(s) to play a sound. pos == NULL: non-positional, heard only
+ * by player_id. Positional sounds are heard by every player in range.
+ * Never blocks: the sound is dropped if the client queue is full. */
+void server_local_sound(int player_id, enum sound_event_kind kind, uint16_t id,
+						const float* pos, float volume);
+/* Start the red hit flash of an entity on the client(s). */
+void server_local_entity_hurt(uint32_t entity_id);
+/* Start the death animation of an entity on the client(s). */
+void server_local_entity_death(uint32_t entity_id);
+/* Spawn a particle effect on the client(s). Never blocks. */
+void server_local_particles(enum particle_event_kind kind, const float* pos,
+							float intensity, enum world_dim dimension);
+/* Dimension of a server entity (from the server world it lives in). */
+enum world_dim server_local_entity_dim(const struct server_local* s,
+									   const struct entity* e);
+/* Slots allocated at startup (local split-screen maximum). */
+#define SERVER_INITIAL_PLAYER_SLOTS 4
+/* Grow the player table to at least n slots (new players are initialized). */
+void server_local_ensure_players(struct server_local* s, int n);
 void server_local_create(struct server_local* s);
 bool server_local_try_portal(struct server_local* s, int x, int y, int z);
 void server_local_collapse_portal(struct server_local* s, int x, int y, int z);

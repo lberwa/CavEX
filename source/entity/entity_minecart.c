@@ -112,19 +112,20 @@ static inline void seed_heading(uint8_t meta, float px, float pz, float spd, int
 
 // Try to find a rail at (bx, by, bz); if not found, also try by+1 and by-1.
 // Returns 1 and fills *out/*out_by when a rail is found, else 0.
-static inline int get_rail_with_y_fallback(int bx, int by, int bz,
-                                           struct block_data* out, int* out_by) {
-    struct block_data b0 = world_get_block(&gstate.world, bx, by, bz);
-    if (is_rail_type(b0.type)) {
-        *out = b0; *out_by = by; return 1;
-    }
-    struct block_data b1 = world_get_block(&gstate.world, bx, by + 1, bz);
-    if (is_rail_type(b1.type)) {
-        *out = b1; *out_by = by + 1; return 1;
-    }
-    struct block_data b2 = world_get_block(&gstate.world, bx, by - 1, bz);
-    if (is_rail_type(b2.type)) {
-        *out = b2; *out_by = by - 1; return 1;
+// Reads the entity's own world (server world on the server, client world on
+// the client), never the client gstate from the server thread.
+static inline int get_rail_with_y_fallback(struct entity* e, int bx, int by,
+                                           int bz, struct block_data* out,
+                                           int* out_by) {
+    static const int dy[3] = {0, 1, -1};
+    for(int i = 0; i < 3; i++) {
+        struct block_data b;
+        if(entity_get_block(e, bx, by + dy[i], bz, &b)
+           && is_rail_type(b.type)) {
+            *out = b;
+            *out_by = by + dy[i];
+            return 1;
+        }
     }
     return 0;
 }
@@ -158,7 +159,7 @@ static bool minecart_server_tick(struct entity* e, struct server_local* s) {
     // Robust rail lookup with ±1Y fallback (crucial at slope seams)
     struct block_data below;
     int rail_y = by_guess;
-    if (!get_rail_with_y_fallback(bx, by_guess, bz, &below, &rail_y)) {
+    if (!get_rail_with_y_fallback(e, bx, by_guess, bz, &below, &rail_y)) {
         e->data.minecart.speed = 0.0f;
         return false;
     }
@@ -482,8 +483,10 @@ static bool onRightClick(struct entity* e, struct item_data *held) {
 static bool onLeftClick(struct entity *e) {
     assert(e);
     svin_rpc_send(&(struct server_rpc){
+        RPC_PLAYER_ID(gstate_active_player())
         .type = SRPC_ENTITY_ATTACK,
         .payload.entity_attack.entity_id = e->id,
+        .payload.entity_attack.pos = {e->pos[0], e->pos[1], e->pos[2]},
     });
     return true;
 }

@@ -188,8 +188,10 @@ static size_t getBoundingBox(const struct entity* e, struct AABB* out) {
 static bool onLeftClick(struct entity* e) {
 	assert(e);
 	svin_rpc_send(&(struct server_rpc) {
+		RPC_PLAYER_ID(gstate_active_player())
 		.type = SRPC_ENTITY_ATTACK,
 		.payload.entity_attack.entity_id = e->id,
+		.payload.entity_attack.pos = {e->pos[0], e->pos[1], e->pos[2]},
 	});
 	return true;
 }

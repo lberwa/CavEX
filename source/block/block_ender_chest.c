@@ -32,8 +32,8 @@ getSideMask(struct block_info* this, enum side side, struct block_info* it) {
 
 static uint8_t ender_chest_place_dir(struct server_local* s,
 									 struct block_info* where) {
-	double dx = s->players[s->active_player_id].x - (where->x + 0.5);
-	double dz = s->players[s->active_player_id].z - (where->z + 0.5);
+	double dx = s->players[s->active_player_id]->x - (where->x + 0.5);
+	double dz = s->players[s->active_player_id]->z - (where->z + 0.5);
 
 	if(fabs(dx) > fabs(dz))
 		return dx >= 0.0 ? 1 : 3;
@@ -64,7 +64,7 @@ static void onRightClick(struct server_local* s, struct item_data* it,
 						 struct block_info* where, struct block_info* on,
 						 enum side on_side) {
 	const uint8_t pid = s->active_player_id;
-	struct server_player* player = &s->players[pid];
+	struct server_player* player = s->players[pid];
 	struct inventory* inv;
 
 	(void)it;
@@ -104,9 +104,9 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 
 	blk_info.block = &blk;
 	if(entity_local_player_block_collide(
-		   (vec3) {s->players[s->active_player_id].x,
-				   s->players[s->active_player_id].y,
-				   s->players[s->active_player_id].z},
+		   (vec3) {s->players[s->active_player_id]->x,
+				   s->players[s->active_player_id]->y,
+				   s->players[s->active_player_id]->z},
 		   &blk_info))
 		return false;
 

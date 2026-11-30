@@ -72,8 +72,8 @@ static bool tripwire_triggered_by_players(struct server_local* s,
 										  struct AABB* hitbox) {
 	const float eye_height = 1.62F;
 
-	for(int i = 0; i < MAX_SERVER_PLAYERS; i++) {
-		struct server_player* p = &s->players[i];
+	for(int i = 0; i < s->players_cap; i++) {
+		struct server_player* p = s->players[i];
 		struct AABB player_box;
 		if(!p->has_pos)
 			continue;

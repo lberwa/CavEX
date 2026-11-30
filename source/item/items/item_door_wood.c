@@ -42,7 +42,7 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 	if(s->placement_hit_valid) {
 		/* Server yaw points forward as (-sin(yaw), cos(yaw)); its screen
 		 * right vector is therefore (cos(yaw), sin(yaw)). */
-		float rx = glm_rad((float)s->players[s->active_player_id].rx);
+		float rx = glm_rad((float)s->players[s->active_player_id]->rx);
 		float hx = s->placement_hit_x - (on->x + 0.5F);
 		float hz = s->placement_hit_z - (on->z + 0.5F);
 		hinge_left = hx * cosf(rx) + hz * sinf(rx) < 0.0F;
@@ -51,10 +51,10 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 
 	float player_x = s->placement_player_pos_valid
 		? (float)s->placement_player_x
-		: (float)s->players[s->active_player_id].x;
+		: (float)s->players[s->active_player_id]->x;
 	float player_z = s->placement_player_pos_valid
 		? (float)s->placement_player_z
-		: (float)s->players[s->active_player_id].z;
+		: (float)s->players[s->active_player_id]->z;
 	double dx = player_x - (where->x + 0.5);
 	double dz = player_z - (where->z + 0.5);
 	uint8_t dir;
@@ -79,7 +79,7 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 		player_x,
 		s->placement_player_pos_valid
 			? (float)s->placement_player_y
-			: (float)s->players[s->active_player_id].y,
+			: (float)s->players[s->active_player_id]->y,
 		player_z};
 
 	if(entity_local_player_block_collide(player_pos, &blk2_info))

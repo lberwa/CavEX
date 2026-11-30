@@ -15,11 +15,11 @@ static bool onItemPlace(struct server_local* s, struct item_data* it,
 	(void)on;
 	(void)on_side;
 
-	if(s->players[pid].health >= MAX_PLAYER_HEALTH)
+	if(s->players[pid]->health >= MAX_PLAYER_HEALTH)
 		return false;
 
 	server_local_set_player_health(
-		s, pid, s->players[pid].health + HEALTH_PER_HEART / 2);
+		s, pid, s->players[pid]->health + HEALTH_PER_HEART / 2);
 	return true;
 }
 

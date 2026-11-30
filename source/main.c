@@ -699,6 +699,14 @@ int main(int argc, char **argv)
 	 * Instanz und main() laeuft einmal, also statisch in den BSS legen. */
 	static struct server_local server;
 	server_local_create(&server);
+	/* host tuning from config_*.json; the server never reads gstate itself */
+	svin_rpc_send(&(struct server_rpc) {
+		.type = SRPC_SERVER_CONFIG,
+		.payload.server_config.chunk_build_per_tick
+			= gstate.settings.chunk_build_per_tick,
+		.payload.server_config.chunk_build_budget_ms
+			= gstate.settings.chunk_build_budget_ms,
+	});
 
 	ptime_t last_frame = time_get();
 	ptime_t last_tick = last_frame;

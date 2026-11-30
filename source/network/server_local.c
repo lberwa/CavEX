@@ -176,13 +176,13 @@ static void server_local_player2_path(const struct server_local* s,
 }
 
 static void server_local_save_player2(const struct server_local* s) {
-	if(!s || !s->world_initialized || s->players[1].inventory.capacity < INVENTORY_SIZE)
+	if(!s || !s->world_initialized || s->players[1]->inventory.capacity < INVENTORY_SIZE)
 		return;
 	struct server_player2_save save = {
 		.magic = 0x32564346U,
 		.version = 2,
 	};
-	const struct server_player* player = &s->players[1];
+	const struct server_player* player = s->players[1];
 	save.x = player->x;
 	save.y = player->y;
 	save.z = player->z;
@@ -213,7 +213,7 @@ static void server_local_save_player2(const struct server_local* s) {
 }
 
 static void server_local_load_player2(struct server_local* s) {
-	if(!s || s->players[1].inventory.capacity < INVENTORY_SIZE)
+	if(!s || s->players[1]->inventory.capacity < INVENTORY_SIZE)
 		return;
 	char path[512];
 	server_local_player2_path(s, path, sizeof(path));
@@ -227,7 +227,7 @@ static void server_local_load_player2(struct server_local* s) {
 	fclose(file);
 	if(!valid)
 		return;
-	struct server_player* player = &s->players[1];
+	struct server_player* player = s->players[1];
 	player->x = save.x;
 	player->y = save.y;
 	player->z = save.z;
@@ -295,10 +295,50 @@ static bool server_local_is_daytime(const struct server_local* s) {
 	return time >= 0.0f && time < 13000.0f;
 }
 
-static bool server_local_damage_enabled(void) {
-#if defined(FAST_MOVE) || defined(FAST_MOVING)
-	return !gstate.fast_moving;
+struct server_stats server_stats;
+
+void server_stats_reset_gen(void) {
+	server_stats.gen.built = 0;
+	server_stats.gen.chunks_per_sec = 0.0f;
+	server_stats.gen.percent = 0;
+	server_stats.gen.active = false;
+}
+
+/* Largest view distance requested by any active player (0 = not reported
+ * yet -> default). */
+static int server_local_requested_view_distance(const struct server_local* s) {
+	int vd = 0;
+#ifdef SPLITSCREEN
+	for(int i = 0; i < s->num_players && i < s->players_cap; i++)
+		if(s->players[i]->view_distance > vd)
+			vd = s->players[i]->view_distance;
 #else
+	vd = s->player.view_distance;
+#endif
+	return vd > 0 ? vd : SERVER_DEFAULT_VIEW_DISTANCE;
+}
+
+#ifdef SPLITSCREEN
+/* Tell the client how long player i has been standing in a portal. Only sent
+ * on change; retried next tick if the client queue is full. */
+static void server_local_send_portal_ticks(struct server_local* s, int i) {
+	struct server_player* p = s->players[i];
+	if(p->portal_ticks == p->portal_ticks_sent)
+		return;
+	if(clin_rpc_try_send(&(struct client_rpc) {
+		   CRPC_PLAYER_ID(i)
+		   .type = CRPC_PORTAL_TICKS,
+		   .payload.portal_ticks.ticks = (int16_t)p->portal_ticks,
+	   }))
+		p->portal_ticks_sent = p->portal_ticks;
+}
+#endif
+
+static bool server_local_damage_enabled(const struct server_local* s) {
+#if defined(FAST_MOVE) || defined(FAST_MOVING)
+	return !s->debug_no_damage;
+#else
+	(void)s;
 	return true;
 #endif
 }
@@ -620,7 +660,7 @@ static bool portal_scan_axis(struct server_local* s,
 	int reg_x = sx + hdx * h_min;
 	int reg_z = sz + hdz * h_min;
 	server_local_register_portal(s, reg_x, y_min, reg_z,
-	                              s->players[s->active_player_id].dimension);
+	                              s->players[s->active_player_id]->dimension);
 	return true;
 }
 
@@ -676,7 +716,7 @@ void server_local_collapse_portal(struct server_local* s, int x, int y, int z) {
 	/* Nur registrierte Portale löschen, deren Position INNERHALB der
 	 * kollabierten Region liegt (±1 Block Toleranz für die Frame-Kante).
 	 * Ein separates Portal daneben bleibt erhalten. */
-	enum world_dim dim = s->players[s->active_player_id].dimension;
+	enum world_dim dim = s->players[s->active_player_id]->dimension;
 	int di = WDIM_IDX(dim);
 	for(int i = 0; i < MAX_PORTAL_ENTRIES; i++) {
 		if(!s->portal_registry[di][i].valid) continue;
@@ -1077,7 +1117,7 @@ static int server_local_place_destination_portal(struct server_local* s,
 #define PORTAL_SEARCH_RADIUS_OVERWORLD 1024
 
 static void server_local_switch_dimension(struct server_local* s, int player_id) {
-	struct server_player* sp = &s->players[player_id];
+	struct server_player* sp = s->players[player_id];
 	enum world_dim dest_dim = (sp->dimension == WORLD_DIM_OVERWORLD)
 	                          ? WORLD_DIM_NETHER : WORLD_DIM_OVERWORLD;
 	double scale = (dest_dim == WORLD_DIM_NETHER) ? (1.0 / 8.0) : 8.0;
@@ -1090,6 +1130,7 @@ static void server_local_switch_dimension(struct server_local* s, int player_id)
 
 	sp->dimension = dest_dim;
 	sp->portal_ticks = 0;
+							sp->portal_ticks_sent = -1; /* resend 0 to the client */
 	sp->vel_y = 0;
 	sp->old_vel_y = 0;
 	sp->fall_distance = 0.0f;
@@ -1257,9 +1298,9 @@ struct entity* server_local_spawn_item(vec3 pos, struct item_data* it,
 	if(throw) {
 #ifdef SPLITSCREEN
 		uint8_t pid = s->active_player_id;
-		float rx = glm_rad(-s->players[pid].rx
+		float rx = glm_rad(-s->players[pid]->rx
 						   + (rand_gen_flt(&s->rand_src) - 0.5F) * 22.5F);
-		float ry = glm_rad(s->players[pid].ry + 90.0F
+		float ry = glm_rad(s->players[pid]->ry + 90.0F
 						   + (rand_gen_flt(&s->rand_src) - 0.5F) * 22.5F);
 #else
 		float rx = glm_rad(-s->player.rx
@@ -1286,7 +1327,7 @@ struct entity* server_local_spawn_item(vec3 pos, struct item_data* it,
 		.payload.spawn_item.item = e->data.item.item,
 		.payload.spawn_item.pos = {e->pos[0], e->pos[1], e->pos[2]},
 		.payload.spawn_item.vel = {e->vel[0], e->vel[1], e->vel[2]},
-		.payload.spawn_item.dimension = s->players[s->active_player_id].dimension,
+		.payload.spawn_item.dimension = s->players[s->active_player_id]->dimension,
 	});
 
 	return e;
@@ -1311,7 +1352,7 @@ struct entity* server_local_spawn_item_velocity(vec3 pos, struct item_data* it,
 		.payload.spawn_item.item = e->data.item.item,
 		.payload.spawn_item.pos = {e->pos[0], e->pos[1], e->pos[2]},
 		.payload.spawn_item.vel = {e->vel[0], e->vel[1], e->vel[2]},
-		.payload.spawn_item.dimension = s->players[s->active_player_id].dimension,
+		.payload.spawn_item.dimension = s->players[s->active_player_id]->dimension,
 	});
 
 	return e;
@@ -1347,7 +1388,7 @@ struct entity* server_local_spawn_monster(vec3 pos, int monster_id,
 		.payload.spawn_monster.entity_id = e->id,
 		.payload.spawn_monster.monster_id = monster_id,
 		.payload.spawn_monster.pos = {e->pos[0], e->pos[1], e->pos[2]},
-		.payload.spawn_monster.dimension = s->players[s->active_player_id].dimension,
+		.payload.spawn_monster.dimension = s->players[s->active_player_id]->dimension,
 	});
 
 	return e;
@@ -1404,9 +1445,9 @@ void server_local_send_inv_changes(uint8_t player_id, set_inv_slot_t changes,
 void server_local_set_player_food(struct server_local* s, int player_id,
 							  uint8_t food, float saturation) {
 #ifdef SPLITSCREEN
-	if(player_id < 0 || player_id >= MAX_SERVER_PLAYERS)
+	if(player_id < 0 || player_id >= s->players_cap)
 		player_id = 0;
-	struct server_player* player = &s->players[player_id];
+	struct server_player* player = s->players[player_id];
 #else
 	(void)player_id;
 	struct server_player* player = &s->player;
@@ -1462,9 +1503,9 @@ bool server_local_eat(struct server_local* s, int player_id, uint16_t item_id) {
 		default: return false;
 	}
 #ifdef SPLITSCREEN
-	if(player_id < 0 || player_id >= MAX_SERVER_PLAYERS)
+	if(player_id < 0 || player_id >= s->players_cap)
 		player_id = 0;
-	struct server_player* player = &s->players[player_id];
+	struct server_player* player = s->players[player_id];
 #else
 	(void)player_id;
 	struct server_player* player = &s->player;
@@ -1520,7 +1561,7 @@ static void server_local_food_tick(struct server_local* s, int player_id,
 			player->health + HEALTH_PER_HEART / 2);
 		player->exhaustion += 3.0F;
 	} else if(player->food == 0 && player->food_tick % 80 == 0
-			   && server_local_damage_enabled()) {
+			   && server_local_damage_enabled(s)) {
 		server_local_set_player_health(s, player_id,
 			player->health - HEALTH_PER_HEART / 2);
 	}
@@ -1531,14 +1572,14 @@ static void server_local_food_tick(struct server_local* s, int player_id,
 
 void server_local_set_player_health(struct server_local* s, int player_id, short new_health) {
 #ifdef SPLITSCREEN
-	if(player_id < 0 || player_id >= MAX_SERVER_PLAYERS)
+	if(player_id < 0 || player_id >= s->players_cap)
 		player_id = 0;
 #else
 	(void)player_id;
 	player_id = 0;
 #endif
 #ifdef SPLITSCREEN
-	struct server_player* player = &s->players[player_id];
+	struct server_player* player = s->players[player_id];
 #else
 	struct server_player* player = &s->player;
 #endif
@@ -1546,7 +1587,8 @@ void server_local_set_player_health(struct server_local* s, int player_id, short
 		return;
 	if(new_health < player->health) {
 		static const enum pcm_sound hits[] = {pcm_mob_hit1, pcm_mob_hit2, pcm_mob_hit3};
-		sound_play(hits[rand() % 3]);
+		server_local_sound(player_id, SOUND_EVENT_PCM, hits[rand() % 3],
+						   NULL, 1.0F);
 	}
 	player->health = new_health;
 	if (player->health > MAX_PLAYER_HEALTH) player->health = MAX_PLAYER_HEALTH;
@@ -1692,102 +1734,54 @@ void server_local_tick_fluids(struct server_local* s) {
 }
 
 
-void play_dig_sound_at(enum block_type type, float x, float y, float z, float vol_scale) {
-    static const enum pcm_sound stone[]  = {pcm_dig_stone1, pcm_dig_stone2,
-                                             pcm_dig_stone3, pcm_dig_stone4};
-    static const enum pcm_sound wood[]   = {pcm_dig_wood1,  pcm_dig_wood2,
-                                             pcm_dig_wood3,  pcm_dig_wood4};
-    static const enum pcm_sound grass[]  = {pcm_dig_grass1, pcm_dig_grass2,
-                                             pcm_dig_grass3, pcm_dig_grass4};
-    static const enum pcm_sound cloth[]  = {pcm_dig_cloth1, pcm_dig_cloth2,
-                                             pcm_dig_cloth3, pcm_dig_cloth4};
-    static const enum pcm_sound gravel[] = {pcm_dig_gravel1, pcm_dig_gravel2,
-                                             pcm_dig_gravel3, pcm_dig_gravel4};
-    static const enum pcm_sound snow[] = {pcm_step_snow1, pcm_step_snow2,
-                                          pcm_step_snow3, pcm_step_snow4};
-    static const enum pcm_sound sand[] = {pcm_dig_sand1, pcm_dig_sand1,
-                                          pcm_dig_sand1, pcm_dig_sand1};
-
-    const enum pcm_sound *tbl = stone;
-    int cnt = 4;
-
-    if(type == BLOCK_GRAVEL) {
-        tbl = gravel; cnt = 4;
-    } else if(type == BLOCK_SNOW || type == BLOCK_SNOW_BLOCK) {
-        tbl = snow;
-        cnt = 4;
-    } else if(type != BLOCK_AIR && blocks[type] && blocks[type]->getMaterial) {
-        struct block_data bd = {.type = type, .metadata = 0};
-        struct block_info bi = {.block = &bd, .neighbours = NULL,
-                                .neighbours_ext = NULL, .x = 0, .y = 0, .z = 0};
-        switch(blocks[type]->getMaterial(&bi)) {
-            case MATERIAL_WOOD:    tbl = wood;   cnt = 4; break;
-            case MATERIAL_WOOL:    tbl = cloth;  cnt = 4; break;
-            case MATERIAL_ORGANIC: tbl = grass;  cnt = 4; break;
-            case MATERIAL_SAND:    tbl = sand; cnt = 4; break;
-            case MATERIAL_GLASS:
-                sound_play_at_vol((enum pcm_sound)(pcm_glass1 + rand() % 3),
-                                  x, y, z, vol_scale);
-                return;
-            case MATERIAL_STONE:
-            default:               tbl = stone;  cnt = 4; break;
-        }
-    }
-
-    sound_play_at_vol(tbl[rand() % cnt], x, y, z, vol_scale);
+void server_local_sound(int player_id, enum sound_event_kind kind, uint16_t id,
+						const float* pos, float volume) {
+	struct client_rpc call = {
+		CRPC_PLAYER_ID(player_id)
+		.type = CRPC_PLAY_SOUND,
+		.payload.play_sound.kind = (uint8_t)kind,
+		.payload.play_sound.id = id,
+		.payload.play_sound.positional = pos != NULL,
+		.payload.play_sound.volume = volume,
+	};
+#ifndef SPLITSCREEN
+	(void)player_id;
+#endif
+	if(pos)
+		glm_vec3_copy((float*)pos, call.payload.play_sound.pos);
+	clin_rpc_try_send(&call);
 }
 
-void play_place_sound_at(enum block_type type, float x, float y, float z,
-                         float vol_scale) {
-    if(type == BLOCK_AIR)
-        return;
-    if(type == BLOCK_GLASS || type == BLOCK_GLASS_PANE) {
-        sound_play_at_vol((enum pcm_sound)(pcm_glass1 + rand() % 3),
-                          x, y, z, vol_scale);
-        return;
-    }
-    play_dig_sound_at(type, x, y, z, vol_scale);
+void server_local_entity_hurt(uint32_t entity_id) {
+	clin_rpc_try_send(&(struct client_rpc) {
+		.type = CRPC_ENTITY_HURT,
+		.payload.entity_hurt.entity_id = entity_id,
+	});
 }
 
-void play_step_sound_at(enum block_type type, float x, float y, float z, float vol_scale) {
-    static const enum pcm_sound stone[]  = {pcm_step_stone1, pcm_step_stone2,
-                                             pcm_step_stone3, pcm_step_stone4};
-    static const enum pcm_sound wood[]   = {pcm_step_wood1,  pcm_step_wood2,
-                                             pcm_step_wood3,  pcm_step_wood4};
-    static const enum pcm_sound grass[]  = {pcm_step_grass1, pcm_step_grass2,
-                                             pcm_step_grass3, pcm_step_grass4};
-    static const enum pcm_sound cloth[]  = {pcm_step_cloth1, pcm_step_cloth2,
-                                             pcm_step_cloth3, pcm_step_cloth4};
-    static const enum pcm_sound gravel[] = {pcm_step_gravel1, pcm_step_gravel2,
-                                             pcm_step_gravel3, pcm_step_gravel4};
-    static const enum pcm_sound sand[]   = {pcm_step_sand1,   pcm_step_sand2,
-                                             pcm_step_sand3,   pcm_step_sand4};
-    static const enum pcm_sound snow[]   = {pcm_step_snow1,   pcm_step_snow2,
-                                             pcm_step_snow3,   pcm_step_snow4};
+void server_local_entity_death(uint32_t entity_id) {
+	clin_rpc_try_send(&(struct client_rpc) {
+		.type = CRPC_ENTITY_DEATH,
+		.payload.entity_death.entity_id = entity_id,
+	});
+}
 
-    const enum pcm_sound *tbl = stone;
-    int cnt = 4;
+void server_local_particles(enum particle_event_kind kind, const float* pos,
+							float intensity, enum world_dim dimension) {
+	struct client_rpc call = {
+		.type = CRPC_PARTICLES,
+		.payload.particles.kind = (uint8_t)kind,
+		.payload.particles.intensity = intensity,
+		.payload.particles.dimension = dimension,
+	};
+	glm_vec3_copy((float*)pos, call.payload.particles.pos);
+	clin_rpc_try_send(&call);
+}
 
-    if(type == BLOCK_GRAVEL) {
-        tbl = gravel; cnt = 4;
-    } else if(type == BLOCK_SNOW || type == BLOCK_SNOW_BLOCK) {
-        tbl = snow;   cnt = 4;
-    } else if(type != BLOCK_AIR && blocks[type] && blocks[type]->getMaterial) {
-        struct block_data bd = {.type = type, .metadata = 0};
-        struct block_info bi = {.block = &bd, .neighbours = NULL,
-                                .neighbours_ext = NULL, .x = 0, .y = 0, .z = 0};
-        switch(blocks[type]->getMaterial(&bi)) {
-            case MATERIAL_WOOD:    tbl = wood;   cnt = 4; break;
-            case MATERIAL_WOOL:    tbl = cloth;  cnt = 4; break;
-            case MATERIAL_ORGANIC: tbl = grass;  cnt = 4; break;
-            case MATERIAL_SAND:    tbl = sand;   cnt = 4; break;
-            case MATERIAL_GLASS:
-            case MATERIAL_STONE:
-            default:               tbl = stone;  cnt = 4; break;
-        }
-    }
-
-    sound_play_at_vol(tbl[rand() % cnt], x, y, z, vol_scale);
+enum world_dim server_local_entity_dim(const struct server_local* s,
+									   const struct entity* e) {
+	return e->world == &s->worlds[WDIM_IDX(WORLD_DIM_NETHER)]
+		? WORLD_DIM_NETHER : WORLD_DIM_OVERWORLD;
 }
 
 bool place_block = false;
@@ -1798,9 +1792,9 @@ static void server_local_process(struct server_rpc* call, void* user) {
 	struct server_local* s = user;
 #ifdef SPLITSCREEN
 	uint8_t pid = call->player_id;
-	if(pid >= MAX_SERVER_PLAYERS)
+	if(pid >= s->players_cap)
 		pid = 0;
-	struct server_player* player = &s->players[pid];
+	struct server_player* player = s->players[pid];
 	s->active_player_id = pid;
 #else
 	struct server_player* player = &s->player;
@@ -2057,11 +2051,11 @@ static void server_local_process(struct server_rpc* call, void* user) {
 								 call->payload.block_dig.y,
 								 call->payload.block_dig.z);
 
-					play_dig_sound_at(blk.type,
-					                  (float)call->payload.block_dig.x,
-					                  (float)call->payload.block_dig.y,
-					                  (float)call->payload.block_dig.z,
-					                  1.0f);
+					server_local_sound(pid, SOUND_EVENT_BLOCK_DIG, blk.type,
+					                   (vec3) {call->payload.block_dig.x,
+					                           call->payload.block_dig.y,
+					                           call->payload.block_dig.z},
+					                   1.0f);
 
 					/* collapse any nether portal attached to broken obsidian */
 					if(blk.type == BLOCK_OBSIDIAN) {
@@ -2242,17 +2236,16 @@ static void server_local_process(struct server_rpc* call, void* user) {
 								   (int)where.z, placed_blk.type,
 								   placed_blk.metadata);
 							if(placed_blk.type != BLOCK_AIR)
-							play_place_sound_at(placed_blk.type,
-							                  (float)where.x,
-							                  (float)where.y,
-							                  (float)where.z,
-							                  1.0f);
+							server_local_sound(pid, SOUND_EVENT_BLOCK_PLACE,
+							                   placed_blk.type,
+							                   (vec3) {where.x, where.y, where.z},
+							                   1.0f);
 						}
 
 						size_t slot
 							= inventory_get_hotbar(&player->inventory);
 						struct server_placement_record *record
-							= &s->last_placement[pid];
+							= &s->players[pid]->last_placement;
 						record->valid = have_placed_block
 							&& call->payload.block_place.placement_id != 0;
 						record->id = call->payload.block_place.placement_id;
@@ -2304,7 +2297,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			}
 			break;
 		case SRPC_BLOCK_PLACE_REJECT: {
-			struct server_placement_record *record = &s->last_placement[pid];
+			struct server_placement_record *record = &s->players[pid]->last_placement;
 			struct block_data current;
 			if(record->valid && record->id == call->payload.block_place_reject.placement_id
 			   && record->x == call->payload.block_place_reject.x
@@ -2403,9 +2396,9 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			// server players, otherwise the server tick continues and touches
 			// a destroyed `s->world` (chunks dict no longer initialized).
 #ifdef SPLITSCREEN
-			for(int i = 0; i < MAX_SERVER_PLAYERS; i++) {
-				s->players[i].has_pos = false;
-				s->players[i].finished_loading = false;
+			for(int i = 0; i < s->players_cap; i++) {
+				s->players[i]->has_pos = false;
+				s->players[i]->finished_loading = false;
 			}
 #else
 			player->has_pos = false;
@@ -2421,21 +2414,20 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		  struct entity **ptr = dict_entity_get(s->entities, id);
 		  if (ptr && *ptr) {
 		    struct entity *e = *ptr;
-		    sound_play(pcm_successful_hit);
+		    server_local_sound(pid, SOUND_EVENT_PCM, pcm_successful_hit,
+		                       NULL, 1.0F);
 		    e->health -= 5;    // damage per hit
 		    if (e->type == ENTITY_MONSTER) {
 		      // Start the red hit flash on the client copy of this entity.
-		      struct entity** ce = dict_entity_get(gstate.entities, id);
-		      if (ce && *ce && (*ce)->type == ENTITY_MONSTER)
-		        (*ce)->data.monster.hurt_time = HURT_FLASH_TICKS;
+		      server_local_entity_hurt(id);
 
 		      // Hop away from the attacker (non-lethal hits only).
 		      if (e->health > 0
 		          && (e->data.monster.id == ANIMAIL_PIG
 		              || e->data.monster.id == ANIMAIL_SHEEP
 		              || e->data.monster.id == MONSTER_CREEPER)) {
-		        float kx = e->pos[0] - (float)s->players[pid].x;
-		        float kz = e->pos[2] - (float)s->players[pid].z;
+		        float kx = e->pos[0] - (float)s->players[pid]->x;
+		        float kz = e->pos[2] - (float)s->players[pid]->z;
 		        float len = sqrtf(kx * kx + kz * kz);
 		        if (len < 0.001f) {
 		          kx = 1.0f;
@@ -2450,16 +2442,15 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		    }
 		    if (e->health <= 0) {
 		      if (e->type == ENTITY_MINECART) {
-		        // Server entity stays at spawn position; use client entity for real pos.
-		        struct entity** ce = dict_entity_get(gstate.entities, id);
-		        vec3 pos = { e->pos[0], e->pos[1], e->pos[2] };
-		        if (ce && *ce) { pos[0] = (*ce)->pos[0]; pos[1] = (*ce)->pos[1]; pos[2] = (*ce)->pos[2]; }
+		        // Server entity stays at spawn position; the client sends the
+		        // real (client-simulated) position with the attack.
+		        float* cp = call->payload.entity_attack.pos;
+		        vec3 pos = { cp[0], cp[1], cp[2] };
 		        server_local_spawn_item(pos, &e->data.minecart.item, true, s);
 		        e->delay_destroy = 0;
 		      } else if (e->type == ENTITY_BOAT) {
-		        struct entity** ce = dict_entity_get(gstate.entities, id);
-		        vec3 pos = { e->pos[0], e->pos[1], e->pos[2] };
-		        if (ce && *ce) { pos[0] = (*ce)->pos[0]; pos[1] = (*ce)->pos[1]; pos[2] = (*ce)->pos[2]; }
+		        float* cp = call->payload.entity_attack.pos;
+		        vec3 pos = { cp[0], cp[1], cp[2] };
 		        server_local_spawn_item(pos, &e->drop_item, true, s);
 		        e->delay_destroy = 0;
 			  } else if (e->type == ENTITY_MONSTER) {
@@ -2474,7 +2465,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			        e->data.monster.fuse = e->data.monster.id == MONSTER_CREEPER
 					? 52 : 30;
 				if(starting_creeper_fuse)
-					sound_play_at(pcm_fuse, e->pos[0], e->pos[1], e->pos[2]);
+					server_local_sound(pid, SOUND_EVENT_PCM, pcm_fuse,
+									   e->pos, 1.0F);
 			        e->ai_state = AI_FUSE;
 		      }
 		    }
@@ -2494,7 +2486,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		        || e->data.monster.fuse > CREEPER_LIGHTER_FUSE_TICKS)
 		      e->data.monster.fuse = CREEPER_LIGHTER_FUSE_TICKS;
 		    e->ai_state = AI_FUSE;
-		    sound_play_at(pcm_fuse, e->pos[0], e->pos[1], e->pos[2]);
+		    server_local_sound(pid, SOUND_EVENT_PCM, pcm_fuse, e->pos, 1.0F);
 		  }
 		  break;
 		}
@@ -2604,10 +2596,10 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		} break;
 		case SRPC_PLAYER_ATTACK:
 #ifdef SPLITSCREEN
-		  if(call->payload.player_attack.target_player_id < splitscreen_player_count()
+		  if(call->payload.player_attack.target_player_id < s->num_players
 		     && call->payload.player_attack.target_player_id != pid) {
 			uint8_t target_pid = call->payload.player_attack.target_player_id;
-			struct server_player* target = &s->players[target_pid];
+			struct server_player* target = s->players[target_pid];
 			if(target->has_pos
 			   && target->dimension == player->dimension) {
 				server_local_set_player_health(
@@ -2616,17 +2608,48 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		  }
 #endif
 		  break;
+		case SRPC_CLIENT_SETTINGS: {
+			int vd = call->payload.client_settings.view_distance;
+#ifdef SPLITSCREEN
+			s->players[pid]->view_distance = vd;
+			/* player 0 speaks for the (single, local) client for now */
+			if(pid == 0) {
+				int n = call->payload.client_settings.num_local_players;
+				if(n < 1) n = 1;
+				server_local_ensure_players(s, n);
+				s->num_players = n;
+				s->debug_no_damage = call->payload.client_settings.no_damage;
+			}
+#else
+			s->player.view_distance = vd;
+			s->debug_no_damage = call->payload.client_settings.no_damage;
+#endif
+		} break;
+		case SRPC_SERVER_CONFIG:
+			/* TODO(network): accept only from the in-process host */
+			if(call->payload.server_config.chunk_build_per_tick > 0)
+				s->chunk_build_per_tick
+					= call->payload.server_config.chunk_build_per_tick;
+			if(call->payload.server_config.chunk_build_budget_ms > 0)
+				s->chunk_build_budget_ms
+					= call->payload.server_config.chunk_build_budget_ms;
+			break;
 		case SRPC_LOAD_WORLD:
+			if(call->payload.load_world.num_players > 0) {
+				int n = call->payload.load_world.num_players;
+				server_local_ensure_players(s, n);
+				s->num_players = n;
+			}
 			#ifdef SPLITSCREEN
 			{
-				int player_count = splitscreen_player_count();
+				int player_count = s->num_players;
 				for(int i = 0; i < player_count; i++) {
-					s->players[i].has_pos = false;
-					s->players[i].finished_loading = false;
-					s->players[i].active_inventory = &s->players[i].inventory;
-					s->players[i].oxygen = MAX_OXYGEN;
-					s->players[i].health = MAX_PLAYER_HEALTH;
-					inventory_clear(&s->players[i].inventory);
+					s->players[i]->has_pos = false;
+					s->players[i]->finished_loading = false;
+					s->players[i]->active_inventory = &s->players[i]->inventory;
+					s->players[i]->oxygen = MAX_OXYGEN;
+					s->players[i]->health = MAX_PLAYER_HEALTH;
+					inventory_clear(&s->players[i]->inventory);
 				}
 			}
 			#else
@@ -2675,7 +2698,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				{
 					int32_t gm = 0;
 					level_archive_read(&s->level, LEVEL_PLAYER_GAMEMODE, &gm, 0);
-					s->players[0].creative = (gm == 1);
+					s->players[0]->creative = (gm == 1);
 				}
 
 				// Read health/spawn if present (old `level.dat` may not have it).
@@ -2696,9 +2719,9 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					level_archive_read(&s->level, LEVEL_PLAYER_SPAWNZ, &spawn_z, 0);
 
 #ifdef SPLITSCREEN
-						int player_count = splitscreen_player_count();
+						int player_count = s->num_players;
 						for(int i = 0; i < player_count; i++) {
-							struct server_player* sp = &s->players[i];
+							struct server_player* sp = s->players[i];
 						/* Neue Welt (find_spawn) oder Spieler ≥1: immer Oberwelt.
 						 * Bestehende Welt, Spieler 0: gespeicherte Dimension laden. */
 						sp->dimension = (s->find_spawn || i > 0)
@@ -2719,10 +2742,11 @@ static void server_local_process(struct server_rpc* call, void* user) {
 							sp->active_inventory = &sp->inventory;
 							sp->finished_loading = false;
 							sp->portal_ticks = 0;
+							sp->portal_ticks_sent = -1; /* resend 0 to the client */
 						}
 
 					// Load only the primary inventory from `level.dat` (vanilla format).
-					level_archive_read_inventory(&s->level, &s->players[0].inventory);
+					level_archive_read_inventory(&s->level, &s->players[0]->inventory);
 					server_local_load_player2(s);
 #else
 						player->dimension = dim;
@@ -2766,8 +2790,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				// Send initial player positions immediately so the client can
 				// start rendering while chunks stream in.
 #ifdef SPLITSCREEN
-				for(int i = 0; i < splitscreen_player_count(); i++) {
-					struct server_player* sp = &s->players[i];
+				for(int i = 0; i < s->num_players; i++) {
+					struct server_player* sp = s->players[i];
 					clin_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_PLAYER_POS,
@@ -2793,17 +2817,17 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				});
 
 #ifdef SPLITSCREEN
-				for(int i = 0; i < splitscreen_player_count(); i++) {
+				for(int i = 0; i < s->num_players; i++) {
 					clin_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_PLAYER_SET_HEALTH,
-						.payload.player_set_health.health = s->players[i].health
+						.payload.player_set_health.health = s->players[i]->health
 					});
 					clin_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_PLAYER_SET_FOOD,
-						.payload.player_set_food.food = s->players[i].food,
-						.payload.player_set_food.saturation = s->players[i].saturation
+						.payload.player_set_food.food = s->players[i]->food,
+						.payload.player_set_food.saturation = s->players[i]->saturation
 					});
 				}
 #else
@@ -2843,10 +2867,11 @@ static void entity_server_step_sound(struct entity* e,
 	                       (w_coord_t)floorf(e->pos[1] + 0.5f),
 	                       (w_coord_t)floorf(e->pos[2]), &here);
 	if(here.type == BLOCK_WATER_STILL || here.type == BLOCK_WATER_FLOW)
-		sound_play_at_vol((enum pcm_sound)(pcm_splash + rand() % 2),
-		                  e->pos[0], e->pos[1], e->pos[2], 0.65f);
+		server_local_sound(0, SOUND_EVENT_PCM, pcm_splash + rand() % 2,
+		                   e->pos, 0.65f);
 	else if(below.type != BLOCK_AIR)
-		play_step_sound_at(below.type, e->pos[0], e->pos[1], e->pos[2], 0.65f);
+		server_local_sound(0, SOUND_EVENT_BLOCK_STEP, below.type, e->pos,
+		                   0.65f);
 	e->data.monster.step_sound_cooldown = 10;
 }
 
@@ -2868,7 +2893,7 @@ static void server_local_update(struct server_local* s) {
 		int max_players = 4;
 		bool any_active = false;
 		for(int i = 0; i < max_players; i++) {
-			if(s->players[i].has_pos) any_active = true;
+			if(s->players[i]->has_pos) any_active = true;
 		}
 		if(!any_active || s->paused)
 			return;
@@ -2939,11 +2964,11 @@ static void server_local_update(struct server_local* s) {
 #undef ENTITY_TICK_CAP
 
 #ifdef SPLITSCREEN
-		w_coord_t px = WCOORD_CHUNK_OFFSET(floor(s->players[0].x));
-		w_coord_t pz = WCOORD_CHUNK_OFFSET(floor(s->players[0].z));
-		float player_x = (float)s->players[0].x;
-		float player_y = (float)s->players[0].y;
-		float player_z = (float)s->players[0].z;
+		w_coord_t px = WCOORD_CHUNK_OFFSET(floor(s->players[0]->x));
+		w_coord_t pz = WCOORD_CHUNK_OFFSET(floor(s->players[0]->z));
+		float player_x = (float)s->players[0]->x;
+		float player_y = (float)s->players[0]->y;
+		float player_z = (float)s->players[0]->z;
 #else
 		w_coord_t px = WCOORD_CHUNK_OFFSET(floor(s->player.x));
 		w_coord_t pz = WCOORD_CHUNK_OFFSET(floor(s->player.z));
@@ -2955,9 +2980,9 @@ static void server_local_update(struct server_local* s) {
 	bool p1_active = false;
 	w_coord_t px1 = px;
 	w_coord_t pz1 = pz;
-	if(s->players[1].has_pos && gstate.num_players > 1) {
-		px1 = WCOORD_CHUNK_OFFSET(floor(s->players[1].x));
-		pz1 = WCOORD_CHUNK_OFFSET(floor(s->players[1].z));
+	if(s->players[1]->has_pos && s->num_players > 1) {
+		px1 = WCOORD_CHUNK_OFFSET(floor(s->players[1]->x));
+		pz1 = WCOORD_CHUNK_OFFSET(floor(s->players[1]->z));
 		p1_active = true;
 	}
 #endif
@@ -2972,7 +2997,7 @@ static void server_local_update(struct server_local* s) {
 	 * z.B. der Overworld-Gras-Tick in die Nether-Welt. */
 	{
 		uint8_t _saved_pid = s->active_player_id;
-		int _pc = splitscreen_player_count();
+		int _pc = s->num_players;
 
 		/* Overworld nur ticken wenn ein Spieler dort ist.
 		 * Ohne diese Prüfung würde AWORLD(s) auf die Nether-Welt zeigen
@@ -2982,7 +3007,7 @@ static void server_local_update(struct server_local* s) {
 		{
 			bool _ow_tick_player = false;
 			for(int _i = 0; _i < _pc; _i++) {
-				if(s->players[_i].dimension == WORLD_DIM_OVERWORLD) {
+				if(s->players[_i]->dimension == WORLD_DIM_OVERWORLD) {
 					s->active_player_id = (uint8_t)_i;
 					_ow_tick_player = true;
 					break;
@@ -3000,7 +3025,7 @@ static void server_local_update(struct server_local* s) {
 		if(s->worlds[1].initialized) {
 			bool _nether_has_player = false;
 			for(int _i = 0; _i < _pc; _i++) {
-				if(s->players[_i].dimension == WORLD_DIM_NETHER) {
+				if(s->players[_i]->dimension == WORLD_DIM_NETHER) {
 					s->active_player_id = (uint8_t)_i;
 					_nether_has_player = true;
 					break;
@@ -3009,9 +3034,9 @@ static void server_local_update(struct server_local* s) {
 			if(_nether_has_player) {
 				/* Nether-Spieler-Chunk-Position für den Tick verwenden */
 				w_coord_t _npx = WCOORD_CHUNK_OFFSET(
-				    floor(s->players[s->active_player_id].x));
+				    floor(s->players[s->active_player_id]->x));
 				w_coord_t _npz = WCOORD_CHUNK_OFFSET(
-				    floor(s->players[s->active_player_id].z));
+				    floor(s->players[s->active_player_id]->z));
 				particle_spawn_dim = WORLD_DIM_NETHER;
 			server_world_random_tick(&s->worlds[1], &s->rand_src, s,
 				                         _npx, _npz, vd > 2 ? vd - 2 : 0);
@@ -3093,7 +3118,7 @@ static void server_local_update(struct server_local* s) {
 		 * MAX_VIEW_DISTANCE). Kleiner gestellt -> beide Splitscreen-Spieler
 		 * passen sicher in die Chunk-Grenze, kein vd-Pumpen das Spieler 2 die
 		 * Chunks wegnimmt. */
-		int user_vd = gstate.settings.view_distance;
+		int user_vd = server_local_requested_view_distance(s);
 		if(user_vd < MIN_VIEW_DISTANCE) user_vd = MIN_VIEW_DISTANCE;
 		if(user_vd > MAX_VIEW_DISTANCE) user_vd = MAX_VIEW_DISTANCE;
 
@@ -3123,7 +3148,7 @@ static void server_local_update(struct server_local* s) {
 #else
 	/* PC: keine RAM-Begrenzung, aber die gewuenschte Sichtweite respektieren. */
 	{
-		int user_vd = gstate.settings.view_distance;
+		int user_vd = server_local_requested_view_distance(s);
 		if(user_vd < MIN_VIEW_DISTANCE) user_vd = MIN_VIEW_DISTANCE;
 		if(user_vd > MAX_VIEW_DISTANCE) user_vd = MAX_VIEW_DISTANCE;
 		g_effective_view_distance = user_vd;
@@ -3199,10 +3224,10 @@ static void server_local_update(struct server_local* s) {
 #ifdef SPLITSCREEN
 	{
 		bool _ow_has_player = false;
-		int _pc2 = splitscreen_player_count();
+		int _pc2 = s->num_players;
 		for(int _i = 0; _i < _pc2; _i++) {
-			if(s->players[_i].has_pos
-			   && s->players[_i].dimension == WORLD_DIM_OVERWORLD) {
+			if(s->players[_i]->has_pos
+			   && s->players[_i]->dimension == WORLD_DIM_OVERWORLD) {
 				_ow_has_player = true;
 				break;
 			}
@@ -3318,10 +3343,10 @@ unload_done: ;
 #endif
 
 #ifdef SPLITSCREEN
-	int num_players = splitscreen_player_count();
+	int num_players = s->num_players;
 	bool finished_loading = true;
 	for (int i = 0; i < num_players; i++) {
-		if (!s->players[i].finished_loading) {
+		if (!s->players[i]->finished_loading) {
 			finished_loading = false;
 			break;
 		}
@@ -3330,7 +3355,7 @@ unload_done: ;
 	bool finished_loading = s->player.finished_loading;
 #endif
 
-	/* Chunk build speed is configurable via gstate.settings (applies both while
+	/* Chunk build speed is configurable via SRPC_SERVER_CONFIG (applies both while
 	 * loading AND while streaming in game):
 	 *  - chunk_build_per_tick: work units per server tick. While generating a new
 	 *    world it counts *whole chunks* finished per tick; otherwise it counts
@@ -3340,7 +3365,7 @@ unload_done: ;
 	 *    large budget can make gameplay run in slow motion while it generates. */
 	bool generating = s->find_spawn;
 
-	int chunk_build = gstate.settings.chunk_build_per_tick;
+	int chunk_build = s->chunk_build_per_tick;
 	if(chunk_build < 1)
 		chunk_build = 1;
 
@@ -3357,7 +3382,7 @@ unload_done: ;
 		 *    tick, so the game clock (movement etc.) starts to run slow.
 		 *  - chunk_build_per_tick = hard cap on generation steps per tick (set
 		 *    high to let the time budget be the only limit). */
-		chunk_budget_ms = gstate.settings.chunk_build_budget_ms;
+		chunk_budget_ms = s->chunk_build_budget_ms;
 		if(chunk_budget_ms < 1)
 			chunk_budget_ms = 1;
 		load_per_tick = chunk_build;
@@ -3602,15 +3627,15 @@ unload_done: ;
 		if(prog >= 0) {
 			w_coord_t pcx = 0, pcz = 0;
 			server_world_pending_chunk(&s->worlds[0], &pcx, &pcz);
-			gstate.gen_debug.active = true;
-			gstate.gen_debug.percent = prog;
-			gstate.gen_debug.chunk_x = (int)pcx;
-			gstate.gen_debug.chunk_z = (int)pcz;
+			server_stats.gen.active = true;
+			server_stats.gen.percent = prog;
+			server_stats.gen.chunk_x = (int)pcx;
+			server_stats.gen.chunk_z = (int)pcz;
 		} else {
-			gstate.gen_debug.active = false;
-			gstate.gen_debug.percent = 100;
+			server_stats.gen.active = false;
+			server_stats.gen.percent = 100;
 		}
-		gstate.gen_debug.built += (unsigned long)loaded_this_tick;
+		server_stats.gen.built += (unsigned long)loaded_this_tick;
 
 		static bool gen_rate_started = false;
 		static ptime_t gen_rate_last;
@@ -3620,7 +3645,7 @@ unload_done: ;
 			gen_rate_last = gen_rate_now;
 			gen_rate_started = true;
 		}
-		if(!gstate.gen_debug.active && generated_this_tick == 0) {
+		if(!server_stats.gen.active && generated_this_tick == 0) {
 			/* Do not include idle time in the next sample.  Keep the last
 			 * completed rate on screen instead of letting it decay toward 0. */
 			gen_rate_count = 0;
@@ -3630,11 +3655,11 @@ unload_done: ;
 			int32_t gen_rate_ms = time_diff_ms(gen_rate_last, gen_rate_now);
 			if(gen_rate_ms >= 1000 && gen_rate_count > 0) {
 				float inst = (float)gen_rate_count * 1000.0f / (float)gen_rate_ms;
-				if(gstate.gen_debug.chunks_per_sec <= 0.0f)
-					gstate.gen_debug.chunks_per_sec = inst;
+				if(server_stats.gen.chunks_per_sec <= 0.0f)
+					server_stats.gen.chunks_per_sec = inst;
 				else
-					gstate.gen_debug.chunks_per_sec =
-						gstate.gen_debug.chunks_per_sec * 0.75f + inst * 0.25f;
+					server_stats.gen.chunks_per_sec =
+						server_stats.gen.chunks_per_sec * 0.75f + inst * 0.25f;
 				gen_rate_count = 0;
 				gen_rate_last = gen_rate_now;
 				}
@@ -3658,7 +3683,7 @@ unload_done: ;
 		});
 
 		for(int i = 0; i < num_players; i++) {
-			struct server_player* player = &s->players[i];
+			struct server_player* player = s->players[i];
 			if(player->finished_loading)
 				continue;
 
@@ -3720,12 +3745,12 @@ unload_done: ;
 		clin_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(0)
 			.type = CRPC_GAMEMODE,
-			.payload.gamemode.creative = s->players[0].creative,
+			.payload.gamemode.creative = s->players[0]->creative,
 		});
 		clin_rpc_send(&(struct client_rpc) {
 			.type = CRPC_SPAWN_POINT,
-			.payload.spawn_point.x = s->players[0].spawn_x,
-			.payload.spawn_point.z = s->players[0].spawn_z,
+			.payload.spawn_point.x = s->players[0]->spawn_x,
+			.payload.spawn_point.z = s->players[0]->spawn_z,
 		});
 		clin_rpc_send(&(struct client_rpc) {
 			.type = CRPC_WORLD_LOADED,
@@ -3807,8 +3832,8 @@ unload_done: ;
 #ifdef SPLITSCREEN
 
 
-		for (int i = 0; i < 4; i++) {
-			struct server_player* player = &s->players[i];
+		for (int i = 0; i < s->players_cap; i++) {
+			struct server_player* player = s->players[i];
 			if(player->has_pos)
 				server_local_food_tick(s, i, player);
 
@@ -3856,12 +3881,14 @@ unload_done: ;
 
 			if(!landed_in_water && !player->creative && !player->flying) {
 				if(fall_blocks >= 4) {
-					sound_play(pcm_fall_big);
-					if(server_local_damage_enabled())
+					server_local_sound(i, SOUND_EVENT_PCM, pcm_fall_big,
+									   NULL, 1.0F);
+					if(server_local_damage_enabled(s))
 						server_local_set_player_health(s, i,
 						    player->health-HEALTH_PER_HEART*(fall_blocks-3));
 				} else if(fall_blocks >= 1) {
-					sound_play(pcm_fall_small);
+					server_local_sound(i, SOUND_EVENT_PCM, pcm_fall_small,
+									   NULL, 1.0F);
 				}
 			}
 			player->fall_distance = 0.0f;
@@ -3888,14 +3915,14 @@ unload_done: ;
 
 		if(in_lava) {
 			// damage player in lava every 8 ticks
-			if((player->oxygen & 7) == 0 && server_local_damage_enabled()) {
+			if((player->oxygen & 7) == 0 && server_local_damage_enabled(s)) {
 				server_local_set_player_health(s, i, player->health-HEALTH_PER_HEART*2);
 			}
 			player->oxygen--;
 		} else if(in_water) {
 			// damage drowning player every 32 ticks
 			if(player->oxygen <= OXYGEN_THRESHOLD && (player->oxygen&31) == 0
-			   && server_local_damage_enabled()) {
+			   && server_local_damage_enabled(s)) {
 				server_local_set_player_health(s, i, player->health-HEALTH_PER_HEART);
 			}
 			player->oxygen--;
@@ -3921,8 +3948,7 @@ unload_done: ;
 				 * zählen, wenn er einmal draußen war (Cooldown). */
 				if(!player->portal_cooldown) {
 					player->portal_ticks++;
-					if(i < 4)
-						gstate.portal_ticks_display[i] = player->portal_ticks;
+					server_local_send_portal_ticks(s, i);
 #ifdef PORTAL_DEBUG
 					/* Jede volle Sekunde (20 Ticks) hochzählen: 1,2,3,4 */
 					if(player->portal_ticks % 20 == 0)
@@ -3940,8 +3966,7 @@ unload_done: ;
 			} else {
 				player->portal_ticks = 0;
 				player->portal_cooldown = false; /* draußen → Cooldown aufheben */
-				if(i < 4)
-					gstate.portal_ticks_display[i] = 0;
+				server_local_send_portal_ticks(s, i);
 			}
 		}
 	}
@@ -3986,12 +4011,13 @@ unload_done: ;
 
 		if(!landed_in_water && !s->player.creative && !s->player.flying) {
 			if(fall_blocks >= 4) {
-				sound_play(pcm_fall_big);
-				if(server_local_damage_enabled())
+				server_local_sound(0, SOUND_EVENT_PCM, pcm_fall_big, NULL, 1.0F);
+				if(server_local_damage_enabled(s))
 					server_local_set_player_health(s, 0,
 					    s->player.health-HEALTH_PER_HEART*(fall_blocks-3));
 			} else if(fall_blocks >= 1) {
-				sound_play(pcm_fall_small);
+				server_local_sound(0, SOUND_EVENT_PCM, pcm_fall_small, NULL,
+								   1.0F);
 			}
 		}
 		s->player.fall_distance = 0.0f;
@@ -4018,14 +4044,14 @@ unload_done: ;
 
 	if(in_lava) {
 		// damage player in lava every 8 ticks
-		if((s->player.oxygen & 7) == 0 && server_local_damage_enabled()) {
+		if((s->player.oxygen & 7) == 0 && server_local_damage_enabled(s)) {
 			server_local_set_player_health(s, 0, s->player.health-HEALTH_PER_HEART*2);
 		}
 		s->player.oxygen--;
 	} else if(in_water) {
 		// damage drowning player every 32 ticks
 		if(s->player.oxygen <= OXYGEN_THRESHOLD && (s->player.oxygen&31) == 0
-		   && server_local_damage_enabled()) {
+		   && server_local_damage_enabled(s)) {
 			server_local_set_player_health(s, 0, s->player.health-HEALTH_PER_HEART);
 		}
 		s->player.oxygen--;
@@ -4037,8 +4063,8 @@ unload_done: ;
 	 * (könnte in Nachbar-Chunks kurz vorher generiert worden sein). */
 #ifdef SPLITSCREEN
 	if(s->world_initialized) {
-		for(int _pi = 0; _pi < splitscreen_player_count(); _pi++) {
-			struct server_player* _pp = &s->players[_pi];
+		for(int _pi = 0; _pi < s->num_players; _pi++) {
+			struct server_player* _pp = s->players[_pi];
 			if(!_pp->portal_pending_active) continue;
 			struct server_world* _pw = &s->worlds[WDIM_IDX(_pp->dimension)];
 
@@ -4192,8 +4218,8 @@ unload_done: ;
 
 	/* Nether-Chunk-Loading: einfache Schleife für Spieler im Nether */
 	if(s->world_initialized && s->worlds[1].initialized) {
-		for(int _pi = 0; _pi < splitscreen_player_count(); _pi++) {
-			struct server_player* _np = &s->players[_pi];
+		for(int _pi = 0; _pi < s->num_players; _pi++) {
+			struct server_player* _np = s->players[_pi];
 			if(!_np->has_pos || _np->dimension != WORLD_DIM_NETHER) continue;
 			w_coord_t ncx = WCOORD_CHUNK_OFFSET(floor(_np->x));
 			w_coord_t ncz = WCOORD_CHUNK_OFFSET(floor(_np->z));
@@ -4290,7 +4316,7 @@ unload_done: ;
 static void* server_local_thread(void* user) {
 	struct server_local* s = user;
 	ptime_t last_start = time_get();
-	gstate.stats.server_tps = 20.0f; /* sensible initial reading */
+	server_stats.tps = 20.0f; /* sensible initial reading */
 	while(1) {
 		ptime_t tick_start = time_get();
 
@@ -4301,15 +4327,15 @@ static void* server_local_thread(void* user) {
 		last_start = tick_start;
 		if(period_ms > 0) {
 			float inst_tps = 1000.0f / (float)period_ms;
-			gstate.stats.server_tps
-				= gstate.stats.server_tps * 0.9f + inst_tps * 0.1f;
+			server_stats.tps
+				= server_stats.tps * 0.9f + inst_tps * 0.1f;
 		}
 
 		server_local_update(s);
 
 		/* pure work time of one tick (world tick + fluids + chunk gen). If this
 		 * exceeds 50ms the 20 TPS target can't be met -> water/mobs slow down. */
-		gstate.stats.server_tick_ms
+		server_stats.tick_ms
 			= (float)time_diff_ms(tick_start, time_get());
 
 		if(s->loading) {
@@ -4326,6 +4352,61 @@ static void* server_local_thread(void* user) {
 	return NULL;
 }
 
+static void server_player_init(struct server_local* s, struct server_player* p) {
+	memset(p, 0, sizeof(*p));
+	p->has_pos = false;
+	p->finished_loading = false;
+	p->dimension = WORLD_DIM_OVERWORLD;
+	p->rx = 0.0f;
+	p->ry = 0.0f;
+	p->x = 0.0;
+	p->y = 0.0;
+	p->z = 0.0;
+	p->vel_y = 0.0f;
+	p->old_vel_y = 0.0f;
+	p->fall_distance = 0.0f;
+	p->oxygen = MAX_OXYGEN;
+	p->health = MAX_PLAYER_HEALTH;
+	p->food = MAX_PLAYER_FOOD;
+	p->saturation = MAX_PLAYER_FOOD;
+	p->exhaustion = 0.0F;
+	p->food_tick = 0;
+	p->sprinting = false;
+	p->portal_ticks = 0;
+	p->portal_pending_active = false;
+	p->portal_pending_x = 0;
+	p->portal_pending_z = 0;
+	p->portal_pending_respawn = false;
+	p->portal_cooldown = false;
+	p->spawn_x = 0;
+	p->spawn_y = 80;
+	p->spawn_z = 0;
+	memset(p->ender_chest_items, 0,
+		   sizeof(p->ender_chest_items));
+
+	inventory_create(&p->inventory, &inventory_logic_player, s,
+					 INVENTORY_SIZE, 0, 0, 0);
+	p->active_inventory = &p->inventory;
+	p->portal_ticks_sent = 0;
+}
+
+void server_local_ensure_players(struct server_local* s, int n) {
+	assert(s);
+	if(n <= s->players_cap)
+		return;
+
+	struct server_player** table
+		= realloc(s->players, sizeof(*table) * (size_t)n);
+	assert(table);
+	s->players = table;
+	for(int i = s->players_cap; i < n; i++) {
+		s->players[i] = malloc(sizeof(struct server_player));
+		assert(s->players[i]);
+		server_player_init(s, s->players[i]);
+	}
+	s->players_cap = n;
+}
+
 void server_local_create(struct server_local* s) {
 	assert(s);
 	memset(&s->worlds[0], 0, sizeof(s->worlds[0]));
@@ -4334,6 +4415,10 @@ void server_local_create(struct server_local* s) {
 	s->paused = false;
 	s->world_time = 0;
 	s->active_player_id = 0;
+	s->num_players = 1;
+	s->debug_no_damage = false;
+	s->chunk_build_per_tick = 1000;
+	s->chunk_build_budget_ms = 40;
 	s->world_initialized = false;
 	s->loading = false;
 	s->find_spawn = false;
@@ -4370,41 +4455,9 @@ void server_local_create(struct server_local* s) {
 	}
 
 #ifdef SPLITSCREEN
-	for(int i = 0; i < MAX_SERVER_PLAYERS; i++) {
-		s->players[i].has_pos = false;
-		s->players[i].finished_loading = false;
-		s->players[i].dimension = WORLD_DIM_OVERWORLD;
-		s->players[i].rx = 0.0f;
-		s->players[i].ry = 0.0f;
-		s->players[i].x = 0.0;
-		s->players[i].y = 0.0;
-		s->players[i].z = 0.0;
-		s->players[i].vel_y = 0.0f;
-		s->players[i].old_vel_y = 0.0f;
-		s->players[i].fall_distance = 0.0f;
-		s->players[i].oxygen = MAX_OXYGEN;
-		s->players[i].health = MAX_PLAYER_HEALTH;
-		s->players[i].food = MAX_PLAYER_FOOD;
-		s->players[i].saturation = MAX_PLAYER_FOOD;
-		s->players[i].exhaustion = 0.0F;
-		s->players[i].food_tick = 0;
-		s->players[i].sprinting = false;
-		s->players[i].portal_ticks = 0;
-		s->players[i].portal_pending_active = false;
-		s->players[i].portal_pending_x = 0;
-		s->players[i].portal_pending_z = 0;
-		s->players[i].portal_pending_respawn = false;
-		s->players[i].portal_cooldown = false;
-		s->players[i].spawn_x = 0;
-		s->players[i].spawn_y = 80;
-		s->players[i].spawn_z = 0;
-		memset(s->players[i].ender_chest_items, 0,
-			   sizeof(s->players[i].ender_chest_items));
-
-		inventory_create(&s->players[i].inventory, &inventory_logic_player, s,
-						 INVENTORY_SIZE, 0, 0, 0);
-		s->players[i].active_inventory = &s->players[i].inventory;
-	}
+	s->players = NULL;
+	s->players_cap = 0;
+	server_local_ensure_players(s, SERVER_INITIAL_PLAYER_SLOTS);
 #endif
 
 	struct thread t;

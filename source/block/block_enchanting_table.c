@@ -50,7 +50,7 @@ static void onRightClick(struct server_local* s, struct item_data* it,
 	(void)where;
 	(void)on_side;
 	const uint8_t pid = s->active_player_id;
-	struct server_player* player = &s->players[pid];
+	struct server_player* player = s->players[pid];
 
 	if(player->active_inventory == &player->inventory) {
 		clin_rpc_send(&(struct client_rpc) {

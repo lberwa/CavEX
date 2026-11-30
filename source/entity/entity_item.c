@@ -188,8 +188,8 @@ static bool entity_server_tick(struct entity* e, struct server_local* s) {
 	} else if(e->data.item.age >= 2 * 4) { // allow pickup after 2s
 		int best_pid = -1;
 		float best_d2 = 0.0f;
-		for(int i = 0; i < MAX_SERVER_PLAYERS; i++) {
-			struct server_player* p = &s->players[i];
+		for(int i = 0; i < s->players_cap; i++) {
+			struct server_player* p = s->players[i];
 			if(!p->has_pos)
 				continue;
 
@@ -204,7 +204,7 @@ static bool entity_server_tick(struct entity* e, struct server_local* s) {
 		}
 
 		if(best_pid >= 0) {
-			struct server_player* p = &s->players[best_pid];
+			struct server_player* p = s->players[best_pid];
 			bool picked_up = p->creative;
 
 			// TODO: case where item cannot be picked up completely
