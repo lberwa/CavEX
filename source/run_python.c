@@ -43,7 +43,7 @@ bool g_python_returned = false;
 #undef __BSD_VISIBLE
 #define CAVEX_RESTORE_BSD_VISIBLE 1
 #endif
-#include <Python.h>
+#include <Python/Python.h>
 #ifdef CAVEX_RESTORE_BSD_VISIBLE
 #undef __BSD_VISIBLE
 #define __BSD_VISIBLE CAVEX_SAVED_BSD_VISIBLE

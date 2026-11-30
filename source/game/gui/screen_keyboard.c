@@ -93,6 +93,10 @@ struct keyboard_player_state {
 	bool dpad_active;
 	float blink;
 	bool ptr_available;
+	/* true: aus einem Menue geoeffnet (gstate.current_screen ist das aktive
+	 * Menue-Screen, z.B. "Neue Welt"); false: im Spiel ueber die pro-Spieler-
+	 * Screens (gstate.player_screens, current_screen == screen_ingame). */
+	bool menu_mode;
 	float ptr_x, ptr_y, ptr_angle;
 	float last_ptr_x, last_ptr_y;
 	int hover;
@@ -108,6 +112,17 @@ static struct keyboard_player_state keyboard_players[4];
 #define kb_max KB_STATE.max
 #define kb_title KB_STATE.title
 #define kb_return KB_STATE.return_screen
+#define kb_menu KB_STATE.menu_mode
+
+/* Schliesst die Tastatur und kehrt zum Aufrufer zurueck. Im Menue muss
+ * gstate.current_screen gesetzt werden (das fuehrt die Hauptschleife aus);
+ * screen_set_player() wuerde dort nur player_screens[] aendern. */
+static void kb_close(int player) {
+	if(kb_menu)
+		screen_set(kb_return);
+	else
+		screen_set_player(player, kb_return);
+}
 #define kb_buf KB_STATE.buf
 #define kb_len KB_STATE.len
 #define kb_caret KB_STATE.caret
@@ -339,11 +354,11 @@ static void kb_press(int idx) {
 				kb_target[kb_max - 1] = 0;
 			}
 			sound_play(pcm_click);
-			screen_set_player(gstate_active_player(), kb_return);
+			kb_close(gstate_active_player());
 			return;
 		case KT_CANCEL:
 			sound_play(pcm_click);
-			screen_set_player(gstate_active_player(), kb_return);
+			kb_close(gstate_active_player());
 			return;
 	}
 	sound_play(pcm_click);
@@ -376,7 +391,7 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 
 	if(input_pressed(IB_BACK, player)) {
 		sound_play(pcm_click);
-		screen_set_player(player, kb_return);
+		kb_close(player);
 		return;
 	}
 
@@ -602,7 +617,11 @@ void screen_keyboard_open_player(int player, char* target, size_t max_len,
 	kb_dpad_active = false;
 	kb_hover = -1;
 
-	screen_set_player(player, &screen_keyboard);
+	kb_menu = (gstate.current_screen != &screen_ingame);
+	if(kb_menu)
+		screen_set(&screen_keyboard);
+	else
+		screen_set_player(player, &screen_keyboard);
 #ifdef SPLITSCREEN
 	splitscreen_store_player(player);
 	splitscreen_load_player(restore_player);

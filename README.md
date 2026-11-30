@@ -191,12 +191,14 @@ __first install the libarys:__
 ```bash
 sudo apt install mingw-w64 gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
 ```
-
 ```bash
+cd ~/Downloads
 git clone https://github.com/microsoft/vcpkg.git
 cd vcpkg
 ./bootstrap-vcpkg.sh
 ./vcpkg install glfw3 glew zlib mpg123 --triplet x64-mingw-static
+rm -rf ~/Downloads/vcpkg/downloads/* ~/Downloads/vcpkg/buildtrees/* ~/Downloads/vcpkg/packages/*
+sudo mv ~/Downloads/vcpkg /opt/vcpkg
 ```
 
 __Build:__
@@ -208,13 +210,6 @@ __clean:__
 ```bash
 make win-clean IS_PC_BUILD=1
 ```
-
-## Windows PC
-
-
-
-
-## Run
 
 ### PC:
 
@@ -254,5 +249,7 @@ cavex
 └── init.py
 ```
 
+## Contributing
 
-
+Contributions, issues, and feature requests are welcome!
+If you find a bug, please open an [issue](https://github.com/lberwa/CavEX/issues).

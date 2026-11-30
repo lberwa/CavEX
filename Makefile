@@ -26,7 +26,7 @@ ifeq ($(shell [ "0$(CAVEX_TMP_FREE)" -ge $(MIN_TMP_KB) ] && echo ok),ok)
 else
 export TMPDIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))/.tmp
 $(shell mkdir -p "$(TMPDIR)")
-$(info [tmp] $(CAVEX_TMP_BASE) hat nur $(CAVEX_TMP_FREE) kB frei -> nutze $(TMPDIR))
+$(info [tmp] $(CAVEX_TMP_BASE) only has $(CAVEX_TMP_FREE) kB free -> using $(TMPDIR))
 endif
 endif
 
@@ -80,7 +80,8 @@ WIN_CAVEX_DIR := $(WIN_BUILD)/$(CAVEX)
 WIN_CC      ?= x86_64-w64-mingw32-gcc
 WIN_CXX     ?= x86_64-w64-mingw32-g++
 WIN_CMAKE_TOOLCHAIN_FILE ?=
-VCPKG_ROOT  ?= $(firstword $(wildcard $(HOME)/vcpkg $(HOME)/Downloads/vcpkg))
+# vcpkg is only searched in /opt/vcpkg (override with VCPKG_ROOT=<path>).
+VCPKG_ROOT  ?= $(wildcard /opt/vcpkg)
 WIN_VCPKG_TRIPLET ?= x64-mingw-static
 MAC_CC      ?= clang
 MAC_CXX     ?= clang++
@@ -256,9 +257,9 @@ pc:
 # Windows-Cross-Build (MinGW). Optional vcpkg/toolchain file can be supplied with:
 #   make win IS_PC_BUILD=1 WIN_CMAKE_TOOLCHAIN_FILE=/path/to/toolchain.cmake
 win:
-	@test "$(IS_PC_BUILD)" = "1" || { echo "Bitte mit IS_PC_BUILD=1 aufrufen"; exit 1; }
-	@command -v "$(WIN_CC)" >/dev/null 2>&1 || { echo "Fehlt: $(WIN_CC) (MinGW installieren)"; exit 1; }
-	@command -v "$(WIN_CXX)" >/dev/null 2>&1 || { echo "Fehlt: $(WIN_CXX) (MinGW installieren)"; exit 1; }
+	@test "$(IS_PC_BUILD)" = "1" || { echo "Run with IS_PC_BUILD=1"; exit 1; }
+	@command -v "$(WIN_CC)" >/dev/null 2>&1 || { echo "Missing: $(WIN_CC) (MinGW installieren)"; exit 1; }
+	@command -v "$(WIN_CXX)" >/dev/null 2>&1 || { echo "Missing: $(WIN_CXX) (MinGW installieren)"; exit 1; }
 	@[ -d $(WIN_BUILD) ] || mkdir -p $(WIN_BUILD)
 	@[ -d $(WIN_BUILD)/tmp ] || mkdir -p $(WIN_BUILD)/tmp
 	@rm -rf $(WIN_BUILD)/saves $(WIN_BUILD)/assets
@@ -273,17 +274,17 @@ win:
 	@cd $(WIN_BUILD) && unset CPPFLAGS CFLAGS CXXFLAGS LDFLAGS && env CC="$(WIN_CC)" CXX="$(WIN_CXX)" TMPDIR="$(CURDIR)/$(WIN_BUILD)/tmp" cmake -DCMAKE_SYSTEM_NAME=Windows -DCMAKE_C_COMPILER="$(WIN_CC)" -DCMAKE_CXX_COMPILER="$(WIN_CXX)" $(if $(WIN_CMAKE_TOOLCHAIN_FILE),-DCMAKE_TOOLCHAIN_FILE="$(WIN_CMAKE_TOOLCHAIN_FILE)" -DVCPKG_TARGET_TRIPLET="$(WIN_VCPKG_TRIPLET)",) -DIS_PC_BUILD=1 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF .
 	@cd $(WIN_BUILD) && env TMPDIR="$(CURDIR)/$(WIN_BUILD)/tmp" $(MAKE) -j$(nropt)
 	@libgcc_dll="$$($(WIN_CC) -print-file-name=libgcc_s_seh-1.dll)"; \
-	test -f "$$libgcc_dll" || { echo "Fehlt: libgcc_s_seh-1.dll"; exit 1; }; \
+	test -f "$$libgcc_dll" || { echo "Missing: libgcc_s_seh-1.dll"; exit 1; }; \
 	cp -f "$$libgcc_dll" $(WIN_BUILD)/
 	@libstdcxx_dll="$$($(WIN_CC) -print-file-name=libstdc++-6.dll)"; \
-	test -f "$$libstdcxx_dll" || { echo "Fehlt: libstdc++-6.dll"; exit 1; }; \
+	test -f "$$libstdcxx_dll" || { echo "Missing: libstdc++-6.dll"; exit 1; }; \
 	cp -f "$$libstdcxx_dll" $(WIN_BUILD)/
 	@winpthread_dll="$$($(WIN_CC) -print-file-name=libwinpthread-1.dll)"; \
-	test -f "$$winpthread_dll" || { echo "Fehlt: libwinpthread-1.dll"; exit 1; }; \
+	test -f "$$winpthread_dll" || { echo "Missing: libwinpthread-1.dll"; exit 1; }; \
 	cp -f "$$winpthread_dll" $(WIN_BUILD)/
 
 win-run: win
-	@command -v wine >/dev/null 2>&1 || { echo "Fehlt: wine"; exit 1; }
+	@command -v wine >/dev/null 2>&1 || { echo "Missing: wine"; exit 1; }
 	@cd $(WIN_BUILD) && wine ./cavex.exe
 
 win-clean:
@@ -295,9 +296,9 @@ win-clean:
 # verwendet. Von Linux aus ist ein macOS-SDK plus ein Darwin-kompatibler Clang
 # erforderlich; ohne SDK wird bewusst mit einer verständlichen Meldung abgebrochen.
 mac:
-	@test "$(IS_PC_BUILD)" = "1" || { echo "Bitte mit IS_PC_BUILD=1 aufrufen"; exit 1; }
-	@command -v "$(MAC_CC)" >/dev/null 2>&1 || { echo "Fehlt: $(MAC_CC) (Clang installieren)"; exit 1; }
-	@command -v "$(MAC_CXX)" >/dev/null 2>&1 || { echo "Fehlt: $(MAC_CXX) (Clang installieren)"; exit 1; }
+	@test "$(IS_PC_BUILD)" = "1" || { echo "Run with IS_PC_BUILD=1 aufrufen"; exit 1; }
+	@command -v "$(MAC_CC)" >/dev/null 2>&1 || { echo "Missing: $(MAC_CC) (Clang installieren)"; exit 1; }
+	@command -v "$(MAC_CXX)" >/dev/null 2>&1 || { echo "Missing: $(MAC_CXX) (Clang installieren)"; exit 1; }
 	@[ -d $(MAC_BUILD) ] || mkdir -p $(MAC_BUILD)
 	@[ -d $(MAC_BUILD)/tmp ] || mkdir -p $(MAC_BUILD)/tmp
 	@rm -rf $(MAC_BUILD)/saves $(MAC_BUILD)/assets
@@ -314,7 +315,7 @@ mac:
 		env CC="$(MAC_CC)" CXX="$(MAC_CXX)" MACOSX_DEPLOYMENT_TARGET="$(MACOSX_DEPLOYMENT_TARGET)" \
 		cmake -DIS_PC_BUILD=1 -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF $(if $(MAC_CMAKE_TOOLCHAIN_FILE),-DCMAKE_TOOLCHAIN_FILE="$(MAC_CMAKE_TOOLCHAIN_FILE)",); \
 	else \
-		test -n "$(MACOSX_SDK)" || { echo "Linux-Cross-Build benötigt MACOSX_SDK=/pfad/zum/macOS-SDK"; exit 1; }; \
+		test -n "$(MACOSX_SDK)" || { echo "Linux-Cross-Build needs MACOSX_SDK=/pfad/zum/macOS-SDK"; exit 1; }; \
 		env CC="$(MAC_CC)" CXX="$(MAC_CXX)" MACOSX_DEPLOYMENT_TARGET="$(MACOSX_DEPLOYMENT_TARGET)" \
 		cmake -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_C_COMPILER="$(MAC_CC)" -DCMAKE_CXX_COMPILER="$(MAC_CXX)" \
 		-DCMAKE_OSX_SYSROOT="$(MACOSX_SDK)" -DCMAKE_OSX_ARCHITECTURES="$(MACOSX_ARCH)" \
