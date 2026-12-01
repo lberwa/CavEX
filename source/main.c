@@ -832,12 +832,16 @@ int main(int argc, char **argv)
 
 			ptime_t _prof_t0 = time_get();
 			clin_update();
-			/* lost the connection to a remote host -> back to the main menu */
+			/* lost the connection to a remote host -> back to the LAN list */
 			if(net_client_state() == NETC_CLOSED) {
+				char reason[96];
+				snprintf(reason, sizeof(reason), "Disconnected: %s",
+						 net_client_error());
 				net_client_stop();
 				gstate.world_loaded = false;
 				gstate.paused = false;
-				screen_set(&screen_mainmenu);
+				screen_network_worlds_message(reason);
+				screen_set(&screen_network_worlds);
 			}
 			hitch_clin_ms = time_diff_s(_prof_t0, time_get()) * 1000.0f;
 			gstate.stats.prof_clin_ms = gstate.stats.prof_clin_ms * 0.9f

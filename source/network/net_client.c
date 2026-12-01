@@ -24,6 +24,7 @@
 #include "../platform/thread.h"
 #include "../platform/time.h"
 #include "../version.h"
+#include "../game/game_state.h"
 #include "client_interface.h"
 #include "net_client.h"
 #include "net_conn.h"
@@ -224,8 +225,18 @@ static void* client_thread_main(void* arg) {
 	snprintf(h.game_version, sizeof(h.game_version), "%i.%i.%i_f%i",
 			 VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, VERSION_FORK);
 	h.num_local = (uint8_t)local_count;
-	for(int i = 0; i < local_count; i++)
-		snprintf(h.names[i], sizeof(h.names[i]), "Player%d", i + 1);
+	/* identity: the console's player name, split-screen partners get a
+	 * suffix so every player has its own save file on the host */
+	const char* base = gstate.settings.player_name[0]
+		? gstate.settings.player_name
+		: "Player";
+	for(int i = 0; i < local_count; i++) {
+		if(i == 0)
+			snprintf(h.names[i], sizeof(h.names[i]), "%.16s", base);
+		else
+			snprintf(h.names[i], sizeof(h.names[i]), "%.14s_%c", base,
+					 (char)('1' + i));
+	}
 	size_t f = net_conn_begin(&c, PMSG_HELLO);
 	proto_write_hello(&c.out, &h);
 	net_conn_end(&c, f);

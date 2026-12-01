@@ -20,6 +20,8 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
+#include <time.h>
 #ifdef _WIN32
 #include <direct.h>
 #define CAVEX_MKDIR(path, mode) _mkdir(path)
@@ -185,6 +187,7 @@ void settings_init() {
 	gstate.settings.dig_volume  = 0.3f;
 	gstate.settings.bg_music_enabled = true;
 	gstate.settings.creative_all_items = false;
+	gstate.settings.player_name[0] = 0;
 
 	if(gstate.config_user.root) {
 		JSON_Object* root = json_object(gstate.config_user.root);
@@ -214,6 +217,21 @@ void settings_init() {
 			gstate.settings.bg_music_enabled = json_object_dotget_boolean(root, "settings.bg_music_enabled");
 		if(json_object_dothas_value_of_type(root, "settings.creative_all_items", JSONBoolean))
 			gstate.settings.creative_all_items = json_object_dotget_boolean(root, "settings.creative_all_items");
+		if(json_object_dothas_value_of_type(root, "settings.player_name", JSONString))
+			snprintf(gstate.settings.player_name,
+					 sizeof(gstate.settings.player_name), "%s",
+					 json_object_dotget_string(root, "settings.player_name"));
+	}
+
+	/* first start: give this console a (most likely) unique multiplayer
+	 * name, the host stores remote players' progress under it */
+	if(!gstate.settings.player_name[0]) {
+		uint32_t seed = (uint32_t)time(NULL) ^ (uint32_t)(uintptr_t)&gstate;
+		seed = seed * 1103515245u + 12345u;
+		snprintf(gstate.settings.player_name,
+				 sizeof(gstate.settings.player_name), "Player-%04X",
+				 (unsigned)((seed >> 8) & 0xFFFF));
+		config_save_settings(&gstate.config_user);
 	}
 }
 
@@ -235,5 +253,6 @@ void config_save_settings(struct config* c) {
 	json_object_dotset_number(root, "settings.dig_volume", gstate.settings.dig_volume);
 	json_object_dotset_boolean(root, "settings.bg_music_enabled", gstate.settings.bg_music_enabled);
 	json_object_dotset_boolean(root, "settings.creative_all_items", gstate.settings.creative_all_items);
+	json_object_dotset_string(root, "settings.player_name", gstate.settings.player_name);
 	json_serialize_to_file_pretty(c->root, c->filename);
 }

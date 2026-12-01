@@ -48,6 +48,12 @@ static bool connecting = false;
 static char status[96];
 /* set by the button callback (runs inside render2D), handled in update */
 static int requested = -2;
+/* shown once on the next visit (e.g. why the connection was lost) */
+static char next_message[96];
+
+void screen_network_worlds_message(const char* msg) {
+	snprintf(next_message, sizeof(next_message), "%s", msg ? msg : "");
+}
 
 static uint32_t now_ms(void) {
 	return (uint32_t)time_diff_ms(t0, time_get());
@@ -70,6 +76,10 @@ static void screen_nworlds_reset(struct screen* s, int width, int height) {
 	requested = -2;
 	snprintf(status, sizeof(status), "%s",
 			 browsing ? "Searching for LAN worlds ..." : "Network not ready");
+	if(next_message[0]) {
+		snprintf(status, sizeof(status), "%s", next_message);
+		next_message[0] = 0;
+	}
 }
 
 static void nworlds_leave(void) {

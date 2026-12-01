@@ -17,6 +17,8 @@
 	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <stdio.h>
+
 #include "screen.h"
 #include "../../graphics/gui_util.h"
 #include "../../graphics/gfx_settings.h"
@@ -24,6 +26,7 @@
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
 #include "../game_state.h"
+#include "../../config.h"
 
 enum {
     MAIN,
@@ -40,6 +43,7 @@ enum {
 	START_FULLSCREEN,
 	VERSION,
 	DEBUG_SET,
+	EDIT_NAME,
 };
 
 static int8_t menu;
@@ -52,6 +56,8 @@ static void screen_msettings_reset(struct screen* s, int width, int height) {
 	gstate_set_capture_input_all(false);
 
     menu = MAIN;
+	/* persists the name after returning from the keyboard */
+	config_save_settings(&gstate.config_user);
 }
 
 static void choose(int m) {
@@ -63,6 +69,12 @@ static void set(int s) {
 	switch (s) {
 		case QUIT:
 		screen_back();
+		break;
+
+		case EDIT_NAME:
+		screen_keyboard_open(gstate.settings.player_name,
+							 sizeof(gstate.settings.player_name),
+							 "Multiplayer name", &screen_msettings);
 		break;
 
 		case DEBUG_SET:
@@ -104,6 +116,12 @@ static void screen_msettings_update(struct screen* s, float dt) {
 			gutil_button(width/2 - 350, height/2 + 50, 300, 50, "World Generator", &choose, WORLD_GENERATOR, 0, 1);
 
 			gutil_button(width/2 + 50,  height/2 + 50, 300, 50, "Back", &set, QUIT, 1, 1);
+
+			static char name_label[40];
+			snprintf(name_label, sizeof(name_label), "Name: %s",
+					 gstate.settings.player_name);
+			gutil_button(width/2 - 150, height/2 + 125, 300, 50, name_label,
+						 &set, EDIT_NAME, 0, 2);
         }
     }
 	gutil_button_update();

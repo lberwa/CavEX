@@ -43,6 +43,8 @@ extern struct screen screen_generate_world;
 
 extern struct screen screen_select_world;
 extern struct screen screen_network_worlds;
+/* status line shown on the next visit of the LAN world list */
+void screen_network_worlds_message(const char* msg);
 extern struct screen screen_new_world;
 extern struct screen screen_mainmenu;
 extern struct screen spieleranzahl_auswählen;

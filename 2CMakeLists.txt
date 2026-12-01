@@ -328,6 +328,7 @@ add_executable(cavex
 				source/network/net_host.c
 				source/network/net_client.c
 				source/network/net_world.c
+				source/network/player_save.c
 				source/run_python.c
 				source/boot/boot.c
 

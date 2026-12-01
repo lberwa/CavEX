@@ -47,6 +47,7 @@
 #include "client_interface.h"
 #include "server_out.h"
 #include "net_host.h"
+#include "player_save.h"
 #include "protocol.h"
 #include "inventory_logic.h"
 #include "server_interface.h"
@@ -1863,15 +1864,38 @@ static void server_local_player_join(struct server_local* s, int slot,
 	p->portal_cooldown = false;
 	p->view_distance = 0;
 	p->vis_spawned = false;
-	snprintf(p->name, sizeof(p->name), "%s",
-			 name && name[0] ? name : "Player");
+
+	/* unique name (it selects the save file) */
+	const char* base = name && name[0] ? name : "Player";
+	snprintf(p->name, sizeof(p->name), "%s", base);
+	for(int n = 2; n < 100; n++) {
+		bool taken = false;
+		for(int i = 0; i < s->players_cap && !taken; i++)
+			taken = i != slot && s->players[i]->active && s->players[i]->remote
+				&& !strcmp(s->players[i]->name, p->name);
+		if(!taken)
+			break;
+		snprintf(p->name, sizeof(p->name), "%.13s_%d", base, n);
+	}
+
+	/* returning player: restore position, vitals and inventory */
+	if(player_save_load(string_get_cstr(s->level_name), p->name, p)
+	   && p->dimension == WORLD_DIM_NETHER && !s->worlds[1].initialized) {
+		/* the Nether is not running: back to the overworld spawn */
+		p->dimension = WORLD_DIM_OVERWORLD;
+		p->x = p->spawn_x + 0.5;
+		p->y = p->spawn_y + 0.5;
+		p->z = p->spawn_z + 0.5;
+	}
+	/* the client always starts on hotbar slot 0 */
+	p->inventory.hotbar_slot = 0;
 	p->has_pos = true;
 	p->finished_loading = false;
 
 	svout_rpc_send(&(struct client_rpc) {
 		CRPC_PLAYER_ID(slot)
 		.type = CRPC_WORLD_RESET,
-		.payload.world_reset.dimension = WORLD_DIM_OVERWORLD,
+		.payload.world_reset.dimension = p->dimension,
 	});
 	svout_rpc_send(&(struct client_rpc) {
 		CRPC_PLAYER_ID(slot)
@@ -1900,6 +1924,8 @@ static void server_local_player_leave(struct server_local* s, int slot) {
 	if(slot < SVOUT_LOCAL_SLOTS || slot >= s->players_cap)
 		return;
 	struct server_player* p = s->players[slot];
+	if(p->active && p->remote && s->world_initialized)
+		player_save_store(string_get_cstr(s->level_name), p->name, p);
 	p->active = false;
 	p->remote = false;
 	p->has_pos = false;
@@ -4850,6 +4876,18 @@ static void* server_local_thread(void* user) {
 			server_local_replicate(s);
 		if(s->world_initialized)
 			server_local_sync_players(s);
+		/* autosave remote players once a minute (crash / power loss) */
+		static unsigned save_ticks = 0;
+		if(s->world_initialized && s->remote_count > 0
+		   && ++save_ticks >= 1200) {
+			save_ticks = 0;
+			for(int i = SVOUT_LOCAL_SLOTS; i < s->players_cap; i++) {
+				struct server_player* rp = s->players[i];
+				if(rp->active && rp->remote && rp->finished_loading)
+					player_save_store(string_get_cstr(s->level_name),
+									  rp->name, rp);
+			}
+		}
 
 		/* pure work time of one tick (world tick + fluids + chunk gen). If this
 		 * exceeds 50ms the 20 TPS target can't be met -> water/mobs slow down. */

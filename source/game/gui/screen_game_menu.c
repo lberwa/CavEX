@@ -64,7 +64,7 @@ static void game_menu_select(int option) {
 				/* remote world: just leave, the host keeps running it */
 				net_world_leave();
 				gstate.world_loaded = false;
-				screen_set(&screen_mainmenu);
+				screen_set(&screen_network_worlds);
 				break;
 			}
 			net_world_leave(); /* stop hosting before the world goes away */

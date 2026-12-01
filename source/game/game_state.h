@@ -73,6 +73,8 @@ struct game_state {
 		float dig_volume;
 		bool bg_music_enabled;
 		bool creative_all_items;
+		/* multiplayer identity of this console (remote player save file) */
+		char player_name[17];
 	} settings;
 	sig_atomic_t quit;
 	struct random_gen rand_src;

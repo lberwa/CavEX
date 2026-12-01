@@ -59,7 +59,7 @@ static void screen_pause_update(struct screen* s, float dt) {
 		if(net_client_active()) {
 			net_world_leave();
 			gstate.world_loaded = false;
-			screen_set(&screen_mainmenu);
+			screen_set(&screen_network_worlds);
 			return;
 		}
 		net_world_leave();
