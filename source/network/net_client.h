@@ -44,5 +44,7 @@ enum net_client_state net_client_state(void);
 const char* net_client_error(void);
 /* true while game messages go to a remote server */
 bool net_client_active(void);
+/* local split-screen slot of a server slot (0xFF = another console's) */
+uint8_t net_client_local_index(uint16_t slot);
 
 #endif

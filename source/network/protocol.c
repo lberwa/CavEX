@@ -192,6 +192,7 @@ bool proto_write_server_rpc(struct wire_buf* b, const struct server_rpc* c,
 			break;
 		case SRPC_PLAYER_ATTACK:
 			wire_u16(b, c->payload.player_attack.target_player_id);
+			wire_bool(b, c->payload.player_attack.by_slot);
 			break;
 		case SRPC_HOTBAR_SLOT:
 			wire_u16(b, (uint16_t)c->payload.hotbar_slot.slot);
@@ -325,6 +326,7 @@ enum proto_result proto_read_server_rpc(struct wire_reader* r,
 			/* TODO(network): map the net id to a server player id */
 			c->payload.player_attack.target_player_id
 				= target > 0xFF ? 0xFF : (uint8_t)target;
+			c->payload.player_attack.by_slot = wire_get_bool(r);
 		} break;
 		case SRPC_HOTBAR_SLOT:
 			c->payload.hotbar_slot.slot = wire_get_u16(r);
@@ -658,6 +660,27 @@ bool proto_write_client_rpc(struct wire_buf* b, const struct client_rpc* c,
 			wire_f32(b, c->payload.particles.intensity);
 			w_dim(b, c->payload.particles.dimension);
 			break;
+		case CRPC_SPAWN_PLAYER:
+			wire_u32(b, c->payload.spawn_player.entity_id);
+			wire_u16(b, c->payload.spawn_player.slot);
+			wire_str(b, c->payload.spawn_player.name);
+			w_vec3(b, c->payload.spawn_player.pos);
+			wire_f32(b, c->payload.spawn_player.yaw);
+			wire_f32(b, c->payload.spawn_player.pitch);
+			w_dim(b, c->payload.spawn_player.dimension);
+			break;
+		case CRPC_PLAYER_MOVE:
+			wire_u32(b, c->payload.player_move.entity_id);
+			w_vec3(b, c->payload.player_move.pos);
+			wire_f32(b, c->payload.player_move.yaw);
+			wire_f32(b, c->payload.player_move.pitch);
+			break;
+		case CRPC_PLAYER_EQUIP:
+			wire_u32(b, c->payload.player_equip.entity_id);
+			w_item(b, &c->payload.player_equip.held);
+			for(int i = 0; i < 4; i++)
+				w_item(b, &c->payload.player_equip.armor[i]);
+			break;
 		/* no payload */
 		case CRPC_WORLD_LOADED:
 		case CRPC_PORTAL_LOADING:
@@ -824,6 +847,28 @@ enum proto_result proto_read_client_rpc(struct wire_reader* r,
 			r_vec3(r, c->payload.particles.pos);
 			c->payload.particles.intensity = wire_get_f32(r);
 			c->payload.particles.dimension = r_dim(r);
+			break;
+		case CRPC_SPAWN_PLAYER:
+			c->payload.spawn_player.entity_id = wire_get_u32(r);
+			c->payload.spawn_player.slot = wire_get_u16(r);
+			wire_get_str(r, c->payload.spawn_player.name,
+						 sizeof(c->payload.spawn_player.name));
+			r_vec3(r, c->payload.spawn_player.pos);
+			c->payload.spawn_player.yaw = wire_get_f32(r);
+			c->payload.spawn_player.pitch = wire_get_f32(r);
+			c->payload.spawn_player.dimension = r_dim(r);
+			break;
+		case CRPC_PLAYER_MOVE:
+			c->payload.player_move.entity_id = wire_get_u32(r);
+			r_vec3(r, c->payload.player_move.pos);
+			c->payload.player_move.yaw = wire_get_f32(r);
+			c->payload.player_move.pitch = wire_get_f32(r);
+			break;
+		case CRPC_PLAYER_EQUIP:
+			c->payload.player_equip.entity_id = wire_get_u32(r);
+			r_item(r, &c->payload.player_equip.held);
+			for(int i = 0; i < 4; i++)
+				r_item(r, &c->payload.player_equip.armor[i]);
 			break;
 		case CRPC_WORLD_LOADED:
 		case CRPC_PORTAL_LOADING:

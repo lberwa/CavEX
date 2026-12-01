@@ -45,6 +45,7 @@
 #include "server_interface.h"
 #include "server_local.h"
 #include "net_client.h"
+#include "server_out.h"
 
 #define CHUNK_STREAM_LOG(...) ((void)0)
 
@@ -162,6 +163,31 @@ void clin_chunk(w_coord_t x, w_coord_t y, w_coord_t z, w_coord_t sx,
 
 	/* ids == Blockanfang des Transfer-Puffers -> in den Pool zurueck. */
 	clin_chunk_buf_return(ids);
+}
+
+/* local split-screen slot of a server slot, 0xFF = another console's */
+static uint8_t clin_local_index(uint16_t slot) {
+	if(net_client_active())
+		return net_client_local_index(slot);
+	return slot < SVOUT_LOCAL_SLOTS ? (uint8_t)slot : 0xFF;
+}
+
+/* arm swing of another player's model */
+static void clin_remote_punch(uint16_t slot, bool place) {
+	struct entity** eptr = dict_entity_get(gstate.entities,
+										   PLAYER_ENTITY_ID(slot));
+	if(eptr && *eptr && (*eptr)->type == ENTITY_REMOTE_PLAYER) {
+		(*eptr)->data.remote_player.punch_start = time_get();
+		(*eptr)->data.remote_player.punch_active = true;
+		(*eptr)->data.remote_player.punch_place = place;
+	}
+}
+
+/* server look angles (degrees, see SRPC_PLAYER_POS) -> entity orientation */
+static void clin_remote_look(struct entity* e, float yaw, float pitch) {
+	e->data.remote_player.network_orient[0] = glm_rad(-yaw);
+	e->data.remote_player.network_orient[1]
+		= glm_rad(glm_clamp(pitch + 90.0F, 0.0F, 180.0F));
 }
 
 void clin_process(struct client_rpc* call) {
@@ -487,6 +513,10 @@ void clin_process(struct client_rpc* call) {
 					call->payload.set_block.placement_player_id];
 				anim->punch.start = time_get();
 				anim->punch.place = true;
+			} else if(call->payload.set_block.placement_id != 0
+					  && call->payload.set_block.placement_player_id != 0xFF) {
+				clin_remote_punch(call->payload.set_block.placement_player_id,
+								  true);
 			}
 			if(call->payload.set_block.placement_id != 0)
 				BLOCK_PLACE_CLIENT_PRINTF(
@@ -603,15 +633,65 @@ void clin_process(struct client_rpc* call) {
 							call->payload.set_block.block, true);
 		}
 			break;
-		case CRPC_PLAYER_ANIMATION:
-			if(call->payload.player_animation.player_id < 4
-			   && call->payload.player_animation.digging) {
-				struct held_anim* anim = &gstate.held_item_animations[
-					call->payload.player_animation.player_id];
+		case CRPC_PLAYER_ANIMATION: {
+			if(!call->payload.player_animation.digging)
+				break;
+			uint16_t slot = call->payload.player_animation.player_id;
+			uint8_t li = clin_local_index(slot);
+			if(li != 0xFF) {
+				struct held_anim* anim = &gstate.held_item_animations[li];
 				anim->punch.start = time_get();
 				anim->punch.place = false;
+			} else {
+				clin_remote_punch(slot, false);
 			}
-			break;
+		} break;
+		case CRPC_SPAWN_PLAYER: {
+			uint16_t slot = call->payload.spawn_player.slot;
+			if(clin_local_index(slot) != 0xFF)
+				break; /* one of our own players */
+			uint32_t id = call->payload.spawn_player.entity_id;
+			struct world* w = world_for_dim(call->payload.spawn_player.dimension);
+			struct entity** eptr = dict_entity_get(gstate.entities, id);
+			struct entity* e = eptr ? *eptr : NULL;
+			if(!e) {
+				e = malloc(sizeof(struct entity));
+				if(!e)
+					break;
+				entity_remote_player(id, e, w, slot,
+									 call->payload.spawn_player.name);
+				dict_entity_set_at(gstate.entities, id, e);
+			}
+			e->world = w; /* also handles a dimension change */
+			e->teleport(e, call->payload.spawn_player.pos);
+			clin_remote_look(e, call->payload.spawn_player.yaw,
+							 call->payload.spawn_player.pitch);
+			glm_vec2_copy(e->data.remote_player.network_orient, e->orient);
+			glm_vec2_copy(e->orient, e->orient_old);
+			e->data.remote_player.body_yaw = e->orient[0];
+			e->data.remote_player.body_yaw_old = e->orient[0];
+		} break;
+		case CRPC_PLAYER_MOVE: {
+			struct entity** eptr = dict_entity_get(
+				gstate.entities, call->payload.player_move.entity_id);
+			struct entity* e = eptr ? *eptr : NULL;
+			if(e && e->type == ENTITY_REMOTE_PLAYER) {
+				glm_vec3_copy(call->payload.player_move.pos, e->network_pos);
+				clin_remote_look(e, call->payload.player_move.yaw,
+								 call->payload.player_move.pitch);
+			}
+		} break;
+		case CRPC_PLAYER_EQUIP: {
+			struct entity** eptr = dict_entity_get(
+				gstate.entities, call->payload.player_equip.entity_id);
+			struct entity* e = eptr ? *eptr : NULL;
+			if(e && e->type == ENTITY_REMOTE_PLAYER) {
+				e->data.remote_player.held = call->payload.player_equip.held;
+				memcpy(e->data.remote_player.armor,
+					   call->payload.player_equip.armor,
+					   sizeof(e->data.remote_player.armor));
+			}
+		} break;
 		case CRPC_PLAYER_KNOCKBACK: {
 #ifdef SPLITSCREEN
 			struct entity* lp = gstate.local_players[pid];

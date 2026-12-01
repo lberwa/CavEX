@@ -20,6 +20,7 @@
 #ifndef ENTITY_H
 #define ENTITY_H
 
+#include "../platform/time.h"
 #include "../m-lib/m-dict.h"
 #include <stdbool.h>
 #include <stdint.h>
@@ -35,7 +36,8 @@ enum entity_type {
 	ENTITY_MONSTER,
 	ENTITY_MINECART,
 	ENTITY_BOAT,
-	ENTITY_FISHING_HOOK
+	ENTITY_FISHING_HOOK,
+	ENTITY_REMOTE_PLAYER, /* another player (other console / network) */
 };
 
 enum ai_state {
@@ -130,6 +132,18 @@ struct entity {
 			struct item_data item;
 			int age;
 		} item;
+		struct entity_remote_player {
+			uint16_t slot; /* server player slot */
+			char name[17];
+			vec2 network_orient; /* target look (yaw, pitch) in radians */
+			float body_yaw;
+			float body_yaw_old;
+			struct item_data held;
+			struct item_data armor[4];
+			ptime_t punch_start;
+			bool punch_active;
+			bool punch_place;
+		} remote_player;
 		struct entity_monster {
 			int id;
 			int frame;
@@ -226,6 +240,9 @@ DICT_DEF2(dict_entity, uint32_t, M_BASIC_OPLIST, struct entity*, M_POD_OPLIST)
 #include "../world.h"
 
 void entity_local_player(uint32_t id, struct entity* e, struct world* w);
+/* client-only representation of another player */
+void entity_remote_player(uint32_t id, struct entity* e, struct world* w,
+						  uint16_t slot, const char* name);
 bool entity_local_player_block_collide(vec3 pos, struct block_info* blk_info);
 
 void entity_item(uint32_t id, struct entity* e, bool server, void* world,

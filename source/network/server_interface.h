@@ -149,6 +149,9 @@ struct server_rpc {
 		} entity_ignite;
 		struct {
 			uint8_t target_player_id;
+			/* false: target is a local split-screen index of the sender,
+			 * true: target is a server slot (remote player entity) */
+			bool by_slot;
 		} player_attack;
 		struct {
 			bool toggle;

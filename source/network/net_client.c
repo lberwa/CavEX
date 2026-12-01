@@ -94,6 +94,14 @@ static void client_flush_out(struct net_conn* c) {
 #else
 		uint8_t local = 0;
 #endif
+		/* a local split-screen target becomes its server slot */
+		if(call->type == SRPC_PLAYER_ATTACK
+		   && !call->payload.player_attack.by_slot) {
+			uint8_t t = call->payload.player_attack.target_player_id;
+			call->payload.player_attack.target_player_id
+				= t < local_count ? (uint8_t)net_ids[t] : 0xFF;
+			call->payload.player_attack.by_slot = true;
+		}
 		if(local < local_count) {
 			size_t f = net_conn_begin(c, PMSG_SERVER_RPC);
 			if(!proto_write_server_rpc(&c->out, call, net_ids[local]))
@@ -121,9 +129,6 @@ static void client_fix_ids(struct client_rpc* call, uint16_t net_id) {
 	if(call->type == CRPC_SET_BLOCK)
 		call->payload.set_block.placement_player_id
 			= map_slot(call->payload.set_block.placement_player_id);
-	if(call->type == CRPC_PLAYER_ANIMATION)
-		call->payload.player_animation.player_id
-			= map_slot(call->payload.player_animation.player_id);
 }
 
 /* returns false if the connection must be closed */
@@ -308,6 +313,10 @@ enum net_client_state net_client_state(void) {
 
 const char* net_client_error(void) {
 	return error_text;
+}
+
+uint8_t net_client_local_index(uint16_t slot) {
+	return map_slot(slot);
 }
 
 bool net_client_active(void) {

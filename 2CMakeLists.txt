@@ -176,6 +176,7 @@ add_executable(cavex
 
 				source/entity/entity.c
 				source/entity/entity_local_player.c
+				source/entity/entity_remote_player.c
 				source/entity/entity_item.c
 				source/entity/entity_monster.c
 				source/entity/entity_minecart.c

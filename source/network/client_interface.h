@@ -62,7 +62,14 @@ enum client_rpc_type {
 	CRPC_PORTAL_TICKS, /* ticks the player has been standing in a portal */
 	CRPC_ENTITY_DEATH, /* start the death animation on a client entity */
 	CRPC_PARTICLES,    /* particle effect at a position (server never spawns) */
+	CRPC_SPAWN_PLAYER, /* another player became visible (or changed dimension) */
+	CRPC_PLAYER_MOVE,  /* position/look of another player */
+	CRPC_PLAYER_EQUIP, /* held item and armor of another player */
 };
+
+/* entity ids of players (other players are shown as remote-player entities);
+ * outside the range the server uses for normal entities */
+#define PLAYER_ENTITY_ID(slot) (0xFF000000u | (uint32_t)(slot))
 
 enum particle_event_kind {
 	PARTICLE_EVENT_SMOKE,
@@ -234,6 +241,24 @@ struct client_rpc {
 			float intensity;
 			enum world_dim dimension;
 		} particles;
+		struct {
+			uint32_t entity_id;
+			uint16_t slot; /* server player slot */
+			char name[17];
+			vec3 pos;      /* eye position */
+			float yaw, pitch; /* as in SRPC_PLAYER_POS (degrees) */
+			enum world_dim dimension;
+		} spawn_player;
+		struct {
+			uint32_t entity_id;
+			vec3 pos;
+			float yaw, pitch;
+		} player_move;
+		struct {
+			uint32_t entity_id;
+			struct item_data held;
+			struct item_data armor[4];
+		} player_equip;
 	} payload;
 };
 

@@ -197,6 +197,14 @@ struct server_player {
 	 * skipped by all gameplay loops. */
 	bool active;
 	bool remote;
+	char name[17];
+	/* what the other clients were last told about this player
+	 * (CRPC_SPAWN_PLAYER / PLAYER_MOVE / PLAYER_EQUIP) */
+	bool vis_spawned;
+	enum world_dim vis_dim;
+	float vis_pos[3];
+	float vis_yaw, vis_pitch;
+	struct item_data vis_equip[5];
 	bool portal_pending_active;
 	int portal_pending_x, portal_pending_z;
 	/* Ticks seit Beginn des Ladescreens; garantiert eine Mindest-Anzeigedauer

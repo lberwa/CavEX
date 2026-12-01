@@ -1825,7 +1825,7 @@ static void server_local_remote_clear(struct server_local* s) {
 }
 
 static void server_local_player_join(struct server_local* s, int slot,
-									 uint32_t conn_id) {
+									 uint32_t conn_id, const char* name) {
 	if(slot < SVOUT_LOCAL_SLOTS || !s->world_initialized)
 		return;
 	server_local_ensure_players(s, slot + 1);
@@ -1862,6 +1862,9 @@ static void server_local_player_join(struct server_local* s, int slot,
 	p->portal_pending_active = false;
 	p->portal_cooldown = false;
 	p->view_distance = 0;
+	p->vis_spawned = false;
+	snprintf(p->name, sizeof(p->name), "%s",
+			 name && name[0] ? name : "Player");
 	p->has_pos = true;
 	p->finished_loading = false;
 
@@ -1901,6 +1904,13 @@ static void server_local_player_leave(struct server_local* s, int slot) {
 	p->remote = false;
 	p->has_pos = false;
 	p->finished_loading = false;
+	if(p->vis_spawned) {
+		svout_rpc_send(&(struct client_rpc) {
+			.type = CRPC_ENTITY_DESTROY,
+			.payload.entity_destroy.entity_id = PLAYER_ENTITY_ID(slot),
+		});
+		p->vis_spawned = false;
+	}
 
 	for(int i = 0; i < s->remote_count; i++) {
 		struct server_remote_client* rc = s->remote_clients + i;
@@ -1982,8 +1992,59 @@ static bool server_local_remote_wants(struct server_local* s,
 	return false;
 }
 
+/* Entities that existed before a remote player joined: send them to that
+ * player's connection only (everyone else already knows them). */
+static void server_local_entity_snapshot(struct server_local* s, int slot) {
+	dict_entity_it_t it;
+	for(dict_entity_it(it, s->entities); !dict_entity_end_p(it);
+		dict_entity_next(it)) {
+		struct entity* e = dict_entity_ref(it)->value;
+		if(e->delay_destroy == 0)
+			continue;
+		enum world_dim dim = server_local_entity_dim(s, e);
+		struct client_rpc call;
+		memset(&call, 0, sizeof(call));
+		switch(e->type) {
+			case ENTITY_ITEM:
+				call.type = CRPC_SPAWN_ITEM;
+				call.payload.spawn_item.entity_id = e->id;
+				call.payload.spawn_item.item = e->data.item.item;
+				glm_vec3_copy(e->pos, call.payload.spawn_item.pos);
+				call.payload.spawn_item.dimension = dim;
+				break;
+			case ENTITY_MONSTER:
+				if(e->health <= 0)
+					continue;
+				call.type = CRPC_SPAWN_MONSTER;
+				call.payload.spawn_monster.entity_id = e->id;
+				call.payload.spawn_monster.monster_id = e->data.monster.id;
+				glm_vec3_copy(e->pos, call.payload.spawn_monster.pos);
+				call.payload.spawn_monster.dimension = dim;
+				break;
+			case ENTITY_MINECART:
+				call.type = CRPC_SPAWN_MINECART;
+				call.payload.spawn_minecart.entity_id = e->id;
+				glm_vec3_copy(e->pos, call.payload.spawn_minecart.pos);
+				break;
+			case ENTITY_BOAT:
+				call.type = CRPC_SPAWN_BOAT;
+				call.payload.spawn_boat.entity_id = e->id;
+				glm_vec3_copy(e->pos, call.payload.spawn_boat.pos);
+				call.payload.spawn_boat.yaw = e->data.boat.yaw;
+				break;
+			default:
+				continue; /* fishing hooks etc. are short-lived */
+		}
+		net_host_enqueue((uint16_t)slot, &call, true);
+	}
+}
+
 static void server_local_remote_finish(struct server_local* s, int slot) {
 	struct server_player* p = s->players[slot];
+	server_local_entity_snapshot(s, slot);
+	/* re-announce every player so the newcomer sees them */
+	for(int i = 0; i < s->players_cap; i++)
+		s->players[i]->vis_spawned = false;
 	svout_rpc_send(&(struct client_rpc) {
 		CRPC_PLAYER_ID(slot)
 		.type = CRPC_PLAYER_POS,
@@ -2089,6 +2150,101 @@ static void server_local_replicate(struct server_local* s) {
 	}
 }
 
+static void server_local_player_equip(struct server_player* p,
+									  struct item_data out[5]) {
+	memset(out, 0, sizeof(struct item_data) * 5);
+	inventory_get_hotbar_item(&p->inventory, &out[0]);
+	for(int k = 0; k < 4; k++)
+		inventory_get_slot(&p->inventory, INVENTORY_SLOT_ARMOR + k, &out[1 + k]);
+}
+
+/* Make all players visible to each other while remote clients are
+ * connected (local split-screen players see each other directly). */
+static void server_local_sync_players(struct server_local* s) {
+	static bool had_remote = false;
+	static unsigned tick = 0;
+	if(s->remote_count == 0) {
+		if(had_remote)
+			for(int i = 0; i < s->players_cap; i++)
+				s->players[i]->vis_spawned = false;
+		had_remote = false;
+		return;
+	}
+	had_remote = true;
+	bool move_tick = (++tick & 1) == 0; /* 10 Hz */
+
+	for(int i = 0; i < s->players_cap; i++) {
+		struct server_player* p = s->players[i];
+		uint32_t id = PLAYER_ENTITY_ID(i);
+		bool visible = p->active && p->has_pos && p->finished_loading;
+		if(!visible) {
+			if(p->vis_spawned) {
+				svout_rpc_send(&(struct client_rpc) {
+					.type = CRPC_ENTITY_DESTROY,
+					.payload.entity_destroy.entity_id = id,
+				});
+				p->vis_spawned = false;
+			}
+			continue;
+		}
+
+		float pos[3] = {(float)p->x, (float)p->y, (float)p->z};
+		bool spawn = !p->vis_spawned || p->vis_dim != p->dimension;
+		if(spawn) {
+			if(!p->name[0])
+				snprintf(p->name, sizeof(p->name), "Player%d", i + 1);
+			struct client_rpc call = {
+				.type = CRPC_SPAWN_PLAYER,
+				.payload.spawn_player.entity_id = id,
+				.payload.spawn_player.slot = (uint16_t)i,
+				.payload.spawn_player.pos = {pos[0], pos[1], pos[2]},
+				.payload.spawn_player.yaw = p->rx,
+				.payload.spawn_player.pitch = p->ry,
+				.payload.spawn_player.dimension = p->dimension,
+			};
+			memcpy(call.payload.spawn_player.name, p->name,
+				   sizeof(call.payload.spawn_player.name));
+			svout_rpc_send(&call);
+			p->vis_spawned = true;
+			p->vis_dim = p->dimension;
+			memset(p->vis_equip, 0xFF, sizeof(p->vis_equip)); /* resend */
+		} else if(move_tick
+				  && (fabsf(pos[0] - p->vis_pos[0]) > 0.01F
+					  || fabsf(pos[1] - p->vis_pos[1]) > 0.01F
+					  || fabsf(pos[2] - p->vis_pos[2]) > 0.01F
+					  || fabsf(p->rx - p->vis_yaw) > 0.5F
+					  || fabsf(p->ry - p->vis_pitch) > 0.5F)) {
+			svout_rpc_send(&(struct client_rpc) {
+				.type = CRPC_PLAYER_MOVE,
+				.payload.player_move.entity_id = id,
+				.payload.player_move.pos = {pos[0], pos[1], pos[2]},
+				.payload.player_move.yaw = p->rx,
+				.payload.player_move.pitch = p->ry,
+			});
+		} else if(!spawn) {
+			goto equip;
+		}
+		memcpy(p->vis_pos, pos, sizeof(pos));
+		p->vis_yaw = p->rx;
+		p->vis_pitch = p->ry;
+
+	equip:;
+		struct item_data eq[5];
+		server_local_player_equip(p, eq);
+		if(memcmp(eq, p->vis_equip, sizeof(eq)) != 0) {
+			struct client_rpc call = {
+				.type = CRPC_PLAYER_EQUIP,
+				.payload.player_equip.entity_id = id,
+				.payload.player_equip.held = eq[0],
+			};
+			memcpy(call.payload.player_equip.armor, eq + 1,
+				   sizeof(call.payload.player_equip.armor));
+			svout_rpc_send(&call);
+			memcpy(p->vis_equip, eq, sizeof(eq));
+		}
+	}
+}
+
 static void server_local_process(struct server_rpc* call, void* user) {
 	assert(call && user);
 
@@ -2096,7 +2252,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 #ifdef SPLITSCREEN
 	if(call->type == SRPC_PLAYER_JOIN) {
 		server_local_player_join(s, call->player_id,
-								 call->payload.player_join.conn_id);
+								 call->payload.player_join.conn_id,
+								 call->payload.player_join.name);
 		return;
 	}
 	if(call->type == SRPC_PLAYER_LEAVE) {
@@ -2914,7 +3071,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		} break;
 		case SRPC_PLAYER_ATTACK:
 #ifdef SPLITSCREEN
-		  if(call->payload.player_attack.target_player_id < s->num_players
+		  if(call->payload.player_attack.target_player_id < s->players_cap
+		     && s->players[call->payload.player_attack.target_player_id]->active
 		     && call->payload.player_attack.target_player_id != pid) {
 			uint8_t target_pid = call->payload.player_attack.target_player_id;
 			struct server_player* target = s->players[target_pid];
@@ -4667,6 +4825,8 @@ static void* server_local_thread(void* user) {
 		server_local_update(s);
 		if(s->world_initialized && s->remote_count > 0)
 			server_local_replicate(s);
+		if(s->world_initialized)
+			server_local_sync_players(s);
 
 		/* pure work time of one tick (world tick + fluids + chunk gen). If this
 		 * exceeds 50ms the 20 TPS target can't be met -> water/mobs slow down. */
