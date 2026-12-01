@@ -274,6 +274,13 @@ bool proto_write_server_rpc(struct wire_buf* b, const struct server_rpc* c,
 			wire_i32(b, c->payload.server_config.chunk_build_per_tick);
 			wire_i32(b, c->payload.server_config.chunk_build_budget_ms);
 			break;
+		case SRPC_VEHICLE_STATE:
+			wire_u32(b, c->payload.vehicle_state.entity_id);
+			w_vec3(b, c->payload.vehicle_state.pos);
+			wire_f32(b, c->payload.vehicle_state.yaw);
+			wire_bool(b, c->payload.vehicle_state.ridden);
+			w_vec3(b, c->payload.vehicle_state.rider_off);
+			break;
 		/* no payload */
 		case SRPC_UNLOAD_WORLD:
 		case SRPC_TOGGLE_PAUSE:
@@ -407,6 +414,13 @@ enum proto_result proto_read_server_rpc(struct wire_reader* r,
 		case SRPC_SERVER_CONFIG:
 			c->payload.server_config.chunk_build_per_tick = wire_get_i32(r);
 			c->payload.server_config.chunk_build_budget_ms = wire_get_i32(r);
+			break;
+		case SRPC_VEHICLE_STATE:
+			c->payload.vehicle_state.entity_id = wire_get_u32(r);
+			r_vec3(r, c->payload.vehicle_state.pos);
+			c->payload.vehicle_state.yaw = wire_get_f32(r);
+			c->payload.vehicle_state.ridden = wire_get_bool(r);
+			r_vec3(r, c->payload.vehicle_state.rider_off);
 			break;
 		case SRPC_UNLOAD_WORLD:
 		case SRPC_TOGGLE_PAUSE:
@@ -681,6 +695,14 @@ bool proto_write_client_rpc(struct wire_buf* b, const struct client_rpc* c,
 			for(int i = 0; i < 4; i++)
 				w_item(b, &c->payload.player_equip.armor[i]);
 			break;
+		case CRPC_VEHICLE_STATE:
+			wire_u32(b, c->payload.vehicle_state.entity_id);
+			w_vec3(b, c->payload.vehicle_state.pos);
+			wire_f32(b, c->payload.vehicle_state.yaw);
+			wire_bool(b, c->payload.vehicle_state.ridden);
+			wire_u16(b, c->payload.vehicle_state.rider_slot);
+			w_vec3(b, c->payload.vehicle_state.rider_off);
+			break;
 		/* no payload */
 		case CRPC_WORLD_LOADED:
 		case CRPC_PORTAL_LOADING:
@@ -869,6 +891,14 @@ enum proto_result proto_read_client_rpc(struct wire_reader* r,
 			r_item(r, &c->payload.player_equip.held);
 			for(int i = 0; i < 4; i++)
 				r_item(r, &c->payload.player_equip.armor[i]);
+			break;
+		case CRPC_VEHICLE_STATE:
+			c->payload.vehicle_state.entity_id = wire_get_u32(r);
+			r_vec3(r, c->payload.vehicle_state.pos);
+			c->payload.vehicle_state.yaw = wire_get_f32(r);
+			c->payload.vehicle_state.ridden = wire_get_bool(r);
+			c->payload.vehicle_state.rider_slot = wire_get_u16(r);
+			r_vec3(r, c->payload.vehicle_state.rider_off);
 			break;
 		case CRPC_WORLD_LOADED:
 		case CRPC_PORTAL_LOADING:

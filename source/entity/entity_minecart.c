@@ -350,6 +350,8 @@ static bool minecart_server_tick(struct entity* e, struct server_local* s) {
 
 
 static bool minecart_client_tick(struct entity* e) {
+    if(entity_follow_network(e))
+        return e->delay_destroy == 0;
     return minecart_server_tick(e, NULL);
 }
 

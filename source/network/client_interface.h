@@ -65,6 +65,7 @@ enum client_rpc_type {
 	CRPC_SPAWN_PLAYER, /* another player became visible (or changed dimension) */
 	CRPC_PLAYER_MOVE,  /* position/look of another player */
 	CRPC_PLAYER_EQUIP, /* held item and armor of another player */
+	CRPC_VEHICLE_STATE, /* boat/minecart driven by another player */
 };
 
 /* entity ids of players (other players are shown as remote-player entities);
@@ -259,6 +260,14 @@ struct client_rpc {
 			struct item_data held;
 			struct item_data armor[4];
 		} player_equip;
+		struct {
+			uint32_t entity_id;
+			vec3 pos;
+			float yaw;
+			bool ridden;
+			uint16_t rider_slot; /* server slot of the rider */
+			vec3 rider_off;      /* rider eye position - vehicle position */
+		} vehicle_state;
 	} payload;
 };
 

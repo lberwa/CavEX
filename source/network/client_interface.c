@@ -165,6 +165,77 @@ void clin_chunk(w_coord_t x, w_coord_t y, w_coord_t z, w_coord_t sx,
 	clin_chunk_buf_return(ids);
 }
 
+/* vehicle (boat/minecart) ridden by local player lp, or NULL */
+static struct entity* clin_ridden_vehicle(const struct entity* lp) {
+	if(!lp)
+		return NULL;
+	dict_entity_it_t it;
+	for(dict_entity_it(it, gstate.entities); !dict_entity_end_p(it);
+		dict_entity_next(it)) {
+		struct entity* e = dict_entity_ref(it)->value;
+		if(e->type == ENTITY_BOAT && e->data.boat.passenger_id == lp->id + 1)
+			return e;
+		if(e->type == ENTITY_MINECART && e->data.minecart.occupied
+		   && e->data.minecart.occupant_id == (uint8_t)lp->id)
+			return e;
+	}
+	return NULL;
+}
+
+static bool clin_is_local_rider(const struct entity* vehicle) {
+#ifdef SPLITSCREEN
+	for(int i = 0; i < 4; i++)
+		if(gstate.local_players[i]
+		   && clin_ridden_vehicle(gstate.local_players[i]) == vehicle)
+			return true;
+	return false;
+#else
+	return clin_ridden_vehicle(gstate.local_player) == vehicle;
+#endif
+}
+
+/* The rider is authoritative for its vehicle: report it so other consoles
+ * can show it moving (they cannot simulate it without the rider's input). */
+static void clin_send_vehicle(int player_index, struct entity* lp) {
+	static uint32_t last_vehicle[4];
+	if(player_index < 0 || player_index >= 4)
+		return;
+	struct entity* v = clin_ridden_vehicle(lp);
+	if(v) {
+		svin_rpc_try_send(&(struct server_rpc) {
+			RPC_PLAYER_ID(player_index)
+			.type = SRPC_VEHICLE_STATE,
+			.payload.vehicle_state.entity_id = v->id,
+			.payload.vehicle_state.pos = {v->pos[0], v->pos[1], v->pos[2]},
+			.payload.vehicle_state.yaw
+				= v->type == ENTITY_BOAT ? v->data.boat.yaw : v->orient[0],
+			.payload.vehicle_state.ridden = true,
+			.payload.vehicle_state.rider_off = {lp->pos[0] - v->pos[0],
+												lp->pos[1] - v->pos[1],
+												lp->pos[2] - v->pos[2]},
+		});
+		last_vehicle[player_index] = v->id + 1;
+	} else if(last_vehicle[player_index]) {
+		/* just got off: tell the others where it stopped */
+		struct entity** eptr = dict_entity_get(gstate.entities,
+											   last_vehicle[player_index] - 1);
+		if(eptr && *eptr) {
+			struct entity* e = *eptr;
+			svin_rpc_try_send(&(struct server_rpc) {
+				RPC_PLAYER_ID(player_index)
+				.type = SRPC_VEHICLE_STATE,
+				.payload.vehicle_state.entity_id = e->id,
+				.payload.vehicle_state.pos = {e->pos[0], e->pos[1], e->pos[2]},
+				.payload.vehicle_state.yaw = e->type == ENTITY_BOAT
+					? e->data.boat.yaw
+					: e->orient[0],
+				.payload.vehicle_state.ridden = false,
+			});
+		}
+		last_vehicle[player_index] = 0;
+	}
+}
+
 /* local split-screen slot of a server slot, 0xFF = another console's */
 static uint8_t clin_local_index(uint16_t slot) {
 	if(net_client_active())
@@ -676,9 +747,45 @@ void clin_process(struct client_rpc* call) {
 				gstate.entities, call->payload.player_move.entity_id);
 			struct entity* e = eptr ? *eptr : NULL;
 			if(e && e->type == ENTITY_REMOTE_PLAYER) {
-				glm_vec3_copy(call->payload.player_move.pos, e->network_pos);
+				/* while riding, the position comes from the vehicle */
+				if(!e->data.remote_player.vehicle_id)
+					glm_vec3_copy(call->payload.player_move.pos, e->network_pos);
 				clin_remote_look(e, call->payload.player_move.yaw,
 								 call->payload.player_move.pitch);
+			}
+		} break;
+		case CRPC_VEHICLE_STATE: {
+			struct entity** eptr = dict_entity_get(
+				gstate.entities, call->payload.vehicle_state.entity_id);
+			struct entity* e = eptr ? *eptr : NULL;
+			if(!e || (e->type != ENTITY_BOAT && e->type != ENTITY_MINECART)
+			   || clin_is_local_rider(e))
+				break;
+			glm_vec3_copy(call->payload.vehicle_state.pos, e->network_pos);
+			if(e->type == ENTITY_BOAT)
+				e->data.boat.yaw = call->payload.vehicle_state.yaw;
+			else
+				e->orient[0] = call->payload.vehicle_state.yaw;
+			/* keep following a bit longer than the 10 Hz update interval;
+			 * after the rider got off, glide in and simulate again */
+			e->net_follow = call->payload.vehicle_state.ridden ? 10 : 4;
+
+			/* glue the rider's model to the vehicle (player positions arrive
+			 * on a slower path and would trail behind) */
+			uint16_t rs = call->payload.vehicle_state.rider_slot;
+			if(clin_local_index(rs) == 0xFF) {
+				struct entity** rptr
+					= dict_entity_get(gstate.entities, PLAYER_ENTITY_ID(rs));
+				struct entity* rider = rptr ? *rptr : NULL;
+				if(rider && rider->type == ENTITY_REMOTE_PLAYER) {
+					if(call->payload.vehicle_state.ridden) {
+						rider->data.remote_player.vehicle_id = e->id + 1;
+						glm_vec3_copy(call->payload.vehicle_state.rider_off,
+									  rider->data.remote_player.rider_off);
+					} else {
+						rider->data.remote_player.vehicle_id = 0;
+					}
+				}
 			}
 		} break;
 		case CRPC_PLAYER_EQUIP: {
@@ -1061,6 +1168,8 @@ void clin_update() {
 			for(int i = 0; i < splitscreen_player_count(); i++) {
 				struct camera* cam = &gstate.cameras[i];
 				struct entity* player = gstate.local_players[i];
+				if(player)
+					clin_send_vehicle(i, player);
 				if(player) {
 					svin_rpc_try_send(&(struct server_rpc) {
 						RPC_PLAYER_ID(i)
@@ -1083,6 +1192,8 @@ void clin_update() {
 		{
 			struct camera* cam = &gstate.camera;
 			struct entity* player = gstate.local_player;
+			if(player)
+				clin_send_vehicle(0, player);
 			if(player) {
 				svin_rpc_try_send(&(struct server_rpc) {
 					RPC_PLAYER_ID(0)

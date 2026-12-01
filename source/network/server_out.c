@@ -76,6 +76,7 @@ enum svout_route svout_route_of(const struct client_rpc* call) {
 		case CRPC_SPAWN_PLAYER:
 		case CRPC_PLAYER_MOVE:
 		case CRPC_PLAYER_EQUIP:
+		case CRPC_VEHICLE_STATE:
 			return SVOUT_ROUTE_ALL;
 	}
 	return SVOUT_ROUTE_ALL;

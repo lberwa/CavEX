@@ -2158,11 +2158,25 @@ static void server_local_player_equip(struct server_player* p,
 		inventory_get_slot(&p->inventory, INVENTORY_SLOT_ARMOR + k, &out[1 + k]);
 }
 
+/* Forward a player's new position to the other consoles right away (as
+ * soon as it arrives, ~20 Hz) instead of batching it in the server tick. */
+static void server_local_relay_player_move(struct server_local* s, int slot) {
+	struct server_player* p = s->players[slot];
+	if(s->remote_count == 0 || !p->vis_spawned || p->vis_dim != p->dimension)
+		return;
+	svout_rpc_send(&(struct client_rpc) {
+		.type = CRPC_PLAYER_MOVE,
+		.payload.player_move.entity_id = PLAYER_ENTITY_ID(slot),
+		.payload.player_move.pos = {(float)p->x, (float)p->y, (float)p->z},
+		.payload.player_move.yaw = p->rx,
+		.payload.player_move.pitch = p->ry,
+	});
+}
+
 /* Make all players visible to each other while remote clients are
  * connected (local split-screen players see each other directly). */
 static void server_local_sync_players(struct server_local* s) {
 	static bool had_remote = false;
-	static unsigned tick = 0;
 	if(s->remote_count == 0) {
 		if(had_remote)
 			for(int i = 0; i < s->players_cap; i++)
@@ -2171,7 +2185,6 @@ static void server_local_sync_players(struct server_local* s) {
 		return;
 	}
 	had_remote = true;
-	bool move_tick = (++tick & 1) == 0; /* 10 Hz */
 
 	for(int i = 0; i < s->players_cap; i++) {
 		struct server_player* p = s->players[i];
@@ -2208,27 +2221,9 @@ static void server_local_sync_players(struct server_local* s) {
 			p->vis_spawned = true;
 			p->vis_dim = p->dimension;
 			memset(p->vis_equip, 0xFF, sizeof(p->vis_equip)); /* resend */
-		} else if(move_tick
-				  && (fabsf(pos[0] - p->vis_pos[0]) > 0.01F
-					  || fabsf(pos[1] - p->vis_pos[1]) > 0.01F
-					  || fabsf(pos[2] - p->vis_pos[2]) > 0.01F
-					  || fabsf(p->rx - p->vis_yaw) > 0.5F
-					  || fabsf(p->ry - p->vis_pitch) > 0.5F)) {
-			svout_rpc_send(&(struct client_rpc) {
-				.type = CRPC_PLAYER_MOVE,
-				.payload.player_move.entity_id = id,
-				.payload.player_move.pos = {pos[0], pos[1], pos[2]},
-				.payload.player_move.yaw = p->rx,
-				.payload.player_move.pitch = p->ry,
-			});
-		} else if(!spawn) {
-			goto equip;
 		}
-		memcpy(p->vis_pos, pos, sizeof(pos));
-		p->vis_yaw = p->rx;
-		p->vis_pitch = p->ry;
+		/* movement is relayed directly (server_local_relay_player_move) */
 
-	equip:;
 		struct item_data eq[5];
 		server_local_player_equip(p, eq);
 		if(memcmp(eq, p->vis_equip, sizeof(eq)) != 0) {
@@ -2312,6 +2307,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					.payload.player_pos.teleport = false,
 				});
 			}
+			server_local_relay_player_move(s, pid);
 			break;
 		case SRPC_HOTBAR_SLOT:
 			if(player->has_pos
@@ -2965,6 +2961,33 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		  }
 		  break;
 		}
+		case SRPC_VEHICLE_STATE: {
+		  /* the rider drives its vehicle; keep the server copy in place and
+		   * show it to the other consoles */
+		  struct entity** ep = dict_entity_get(
+		      s->entities, call->payload.vehicle_state.entity_id);
+		  if(!ep || !*ep
+		     || ((*ep)->type != ENTITY_BOAT && (*ep)->type != ENTITY_MINECART))
+		    break;
+		  struct entity* e = *ep;
+		  glm_vec3_copy(call->payload.vehicle_state.pos, e->pos);
+		  if(e->type == ENTITY_BOAT)
+		    e->data.boat.yaw = call->payload.vehicle_state.yaw;
+		  if(s->remote_count > 0) {
+		    svout_rpc_send(&(struct client_rpc) {
+		      .type = CRPC_VEHICLE_STATE,
+		      .payload.vehicle_state.entity_id = e->id,
+		      .payload.vehicle_state.pos = {e->pos[0], e->pos[1], e->pos[2]},
+		      .payload.vehicle_state.yaw = call->payload.vehicle_state.yaw,
+		      .payload.vehicle_state.ridden = call->payload.vehicle_state.ridden,
+		      .payload.vehicle_state.rider_slot = pid,
+		      .payload.vehicle_state.rider_off = {
+		        call->payload.vehicle_state.rider_off[0],
+		        call->payload.vehicle_state.rider_off[1],
+		        call->payload.vehicle_state.rider_off[2]},
+		    });
+		  }
+		} break;
 		case SRPC_BOAT_CONTROL: {
 		  // Apply the rider's steer/throttle to the server boat. The boat's own
 		  // tick_server integrates it; here we just latch the inputs so the

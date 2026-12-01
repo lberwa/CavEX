@@ -78,6 +78,10 @@ static bool entity_boat_server_tick(struct entity* e, struct server_local* s);
 // itself, consuming the steer intent the local player tick writes into
 // data.boat. Otherwise the rendered hull never moves (and never floats).
 static bool entity_boat_client_tick(struct entity* e) {
+	if(entity_follow_network(e)) {
+		e->orient[0] = e->data.boat.yaw; /* set by CRPC_VEHICLE_STATE */
+		return e->delay_destroy == 0;
+	}
 	return entity_boat_server_tick(e, NULL);
 }
 

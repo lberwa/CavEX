@@ -218,7 +218,7 @@ static void check_client_roundtrip(const struct client_rpc* in, const char* name
 }
 
 static void test_server_rpcs(void) {
-	for(int type = 0; type <= SRPC_SERVER_CONFIG; type++) {
+	for(int type = 0; type <= SRPC_VEHICLE_STATE; type++) {
 		if(type == SRPC_LOAD_WORLD)
 			continue; /* holds a string_t, tested separately */
 		for(int round = 0; round < 8; round++) {
@@ -307,7 +307,7 @@ static void fill_chunk(struct client_rpc* c, uint8_t* buf) {
 }
 
 static void test_client_rpcs(void) {
-	for(int type = 0; type <= CRPC_PLAYER_EQUIP; type++) {
+	for(int type = 0; type <= CRPC_VEHICLE_STATE; type++) {
 		if(type == CRPC_CHUNK)
 			continue; /* holds pointers, tested separately */
 		for(int round = 0; round < 8; round++) {

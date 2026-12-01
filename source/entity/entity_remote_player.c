@@ -53,6 +53,19 @@ static float angle_lerp(float from, float to, float t) {
 	return from + angle_normalize(to - from) * t;
 }
 
+/* the vehicle this player is riding (client entity), or NULL */
+static struct entity* riding_vehicle(struct entity* e) {
+	uint32_t vid = e->data.remote_player.vehicle_id;
+	if(!vid)
+		return NULL;
+	struct entity** vptr = dict_entity_get(gstate.entities, vid - 1);
+	if(!vptr || !*vptr) {
+		e->data.remote_player.vehicle_id = 0; /* vehicle is gone */
+		return NULL;
+	}
+	return *vptr;
+}
+
 static size_t getBoundingBox(const struct entity* e, struct AABB* out) {
 	assert(e && out);
 	aabb_setsize_centered(out, PLAYER_HITBOX_WIDTH, PLAYER_HITBOX_HEIGHT,
@@ -71,7 +84,13 @@ static bool tick_client(struct entity* e) {
 	struct entity_remote_player* rp = &e->data.remote_player;
 	glm_vec3_copy(e->pos, e->pos_old);
 	glm_vec2_copy(e->orient, e->orient_old);
-	glm_vec3_lerp(e->pos, e->network_pos, 0.4F, e->pos);
+	struct entity* v = riding_vehicle(e);
+	if(v) {
+		glm_vec3_add(v->pos, rp->rider_off, e->pos);
+		glm_vec3_copy(e->pos, e->network_pos); /* no jump when getting off */
+	} else {
+		glm_vec3_lerp(e->pos, e->network_pos, 0.4F, e->pos);
+	}
 	e->orient[0] = angle_lerp(e->orient[0], rp->network_orient[0], 0.5F);
 	e->orient[1] += (rp->network_orient[1] - e->orient[1]) * 0.5F;
 
@@ -97,7 +116,14 @@ static void render(struct entity* e, mat4 view, float td) {
 	struct entity_remote_player* rp = &e->data.remote_player;
 
 	vec3 p;
-	glm_vec3_lerp(e->pos_old, e->pos, td, p);
+	struct entity* v = riding_vehicle(e);
+	if(v) {
+		/* same interpolation as the vehicle itself -> no trailing */
+		glm_vec3_lerp(v->pos_old, v->pos, td, p);
+		glm_vec3_add(p, rp->rider_off, p);
+	} else {
+		glm_vec3_lerp(e->pos_old, e->pos, td, p);
+	}
 	float model_y = p[1] - EYE_HEIGHT + PLAYER_MODEL_Y_OFFSET;
 
 	struct block_data blk_feet = {0}, blk_head = {0};

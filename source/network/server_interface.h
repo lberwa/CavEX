@@ -55,6 +55,7 @@ enum server_rpc_type {
 	SRPC_ENTITY_IGNITE, /* light a creeper's fuse with flint and steel */
 	SRPC_CLIENT_SETTINGS, /* per-player client settings, sent on change */
 	SRPC_SERVER_CONFIG,   /* host-only server tuning (ignored from remote) */
+	SRPC_VEHICLE_STATE,   /* rider reports its boat/minecart (10 Hz) */
 	/* internal, sent by the network host thread only (never on the wire) */
 	SRPC_PLAYER_JOIN,  /* remote player got slot player_id */
 	SRPC_PLAYER_LEAVE, /* remote player in slot player_id disconnected */
@@ -103,6 +104,13 @@ struct server_rpc {
 			int chunk_build_per_tick;
 			int chunk_build_budget_ms;
 		} server_config;
+		struct {
+			uint32_t entity_id;
+			float pos[3];
+			float yaw;
+			bool ridden; /* false: the rider just got off */
+			float rider_off[3]; /* rider eye position - vehicle position */
+		} vehicle_state;
 		struct {
 			uint32_t conn_id; /* players of one connection share chunks */
 			char name[17];

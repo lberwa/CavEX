@@ -88,6 +88,9 @@ struct entity {
 	bool on_ground;
 
 	vec3 network_pos;
+	/* client: >0 while another player drives this vehicle; the entity then
+	 * follows network_pos instead of simulating itself (counts down) */
+	uint8_t net_follow;
 
     float         detection_range;
     float         ai_timer;
@@ -143,6 +146,10 @@ struct entity {
 			ptime_t punch_start;
 			bool punch_active;
 			bool punch_place;
+			/* riding: vehicle entity id + 1 (0 = on foot); the model is
+			 * glued to the vehicle so both move in sync */
+			uint32_t vehicle_id;
+			vec3 rider_off;
 		} remote_player;
 		struct entity_monster {
 			int id;
@@ -305,6 +312,9 @@ void entities_client_render(dict_entity_t dict, struct camera* c,
 
 void entity_default_init(struct entity* e, bool server, void* world);
 void entity_default_teleport(struct entity* e, vec3 pos);
+/* client tick of a vehicle driven by another player: follow the network
+ * state; returns true while following (skip the own simulation) */
+bool entity_follow_network(struct entity* e);
 bool entity_default_client_tick(struct entity* e);
 
 void entity_shadow(struct entity* e, struct AABB* a, mat4 view);
