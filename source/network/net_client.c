@@ -116,6 +116,32 @@ static void client_flush_out(struct net_conn* c) {
 
 /* ---------------------------------------------------- network -> game */
 
+/* chunk flow control: imported is only written by the main thread, acked
+ * only by the network thread -> no lock needed */
+static volatile uint32_t chunks_imported = 0;
+static uint32_t chunks_acked = 0;
+
+void net_client_chunk_imported(void) {
+	chunks_imported++;
+}
+
+static void client_send_acks(struct net_conn* c) {
+	uint32_t done = chunks_imported;
+	uint32_t n = done - chunks_acked;
+	if(n == 0)
+		return;
+	if(n > 0xFFFF)
+		n = 0xFFFF;
+	struct server_rpc ack = {
+		.type = SRPC_CHUNK_ACK,
+		.payload.chunk_ack.count = (uint16_t)n,
+	};
+	size_t f = net_conn_begin(c, PMSG_SERVER_RPC);
+	proto_write_server_rpc(&c->out, &ack, net_ids[0]);
+	net_conn_end(c, f);
+	chunks_acked += n;
+}
+
 static bool have_pending = false;
 static struct client_rpc pending_call;
 
@@ -211,7 +237,9 @@ static void* client_thread_main(void* arg) {
 
 	int fd = nsock_connect(server_host, server_port);
 	if(fd < 0) {
-		set_error("Cannot connect to server");
+		char msg[96];
+		snprintf(msg, sizeof(msg), "Cannot connect: %s", nsock_last_error());
+		set_error(msg);
 		state = NETC_FAILED;
 		return NULL;
 	}
@@ -251,12 +279,18 @@ static void* client_thread_main(void* arg) {
 			alive = false;
 		}
 		if(!alive) {
-			if(!error_text[0])
-				set_error("Connection lost");
+			if(!error_text[0]) {
+				char msg[96];
+				snprintf(msg, sizeof(msg), "Connection lost: %s",
+						 nsock_last_error());
+				set_error(msg);
+			}
 			break;
 		}
-		if(state == NETC_PLAYING)
+		if(state == NETC_PLAYING) {
 			client_flush_out(&c);
+			client_send_acks(&c);
+		}
 
 		int fds[1] = {c.fd};
 		bool ww[1] = {net_conn_want_write(&c)};
@@ -297,6 +331,7 @@ bool net_client_start(const char* host, uint16_t port, int num_local) {
 	local_count = num_local;
 	error_text[0] = 0;
 	have_pending = false;
+	chunks_acked = chunks_imported; /* fresh window for the new server */
 
 	if(!out_q_ready) {
 		tchannel_init(&out_q, CLIENT_OUT_QUEUE);

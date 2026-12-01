@@ -96,6 +96,7 @@ int main(int argc, char** argv) {
 	net_conn_end(&c, f);
 
 	int counts[64] = {0};
+	uint16_t my_slot = 0;
 	bool loaded = false;
 	uint32_t start = now_ms(), loaded_at = 0;
 	while(net_conn_pump(&c, now_ms())) {
@@ -105,6 +106,7 @@ int main(int argc, char** argv) {
 			if(type == PMSG_WELCOME) {
 				struct proto_welcome w;
 				proto_read_welcome(&r, &w);
+				my_slot = w.net_ids[0];
 				printf("welcome: slot %u\n", w.net_ids[0]);
 			} else if(type == PMSG_REJECT) {
 				struct proto_reject j;
@@ -122,8 +124,17 @@ int main(int argc, char** argv) {
 				}
 				if(call.type < 64)
 					counts[call.type]++;
-				if(call.type == CRPC_CHUNK)
+				if(call.type == CRPC_CHUNK) {
 					free(call.payload.chunk.ids);
+					/* chunk flow control: acknowledge like a real client */
+					struct server_rpc ack = {
+						.type = SRPC_CHUNK_ACK,
+						.payload.chunk_ack.count = 1,
+					};
+					size_t af = net_conn_begin(&c, PMSG_SERVER_RPC);
+					proto_write_server_rpc(&c.out, &ack, my_slot);
+					net_conn_end(&c, af);
+				}
 				if(call.type == CRPC_PLAYER_POS)
 					printf("player pos %.1f %.1f %.1f (teleport=%d)\n",
 						   call.payload.player_pos.position[0],

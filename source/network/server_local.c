@@ -1794,6 +1794,11 @@ bool place_block = false;
 
 /* chunks a remote client gets per tick (per connection) */
 #define REMOTE_CHUNKS_PER_TICK 6
+/* Flow control: at most this many chunks may be on their way to / waiting
+ * in a client. Without it the server pushes chunks faster than the client
+ * imports them and every later message (movement, blocks) waits behind the
+ * growing chunk queue -- seconds of lag even on localhost. */
+#define REMOTE_CHUNK_WINDOW 12
 
 static struct server_remote_client*
 server_local_remote_client(struct server_local* s, uint32_t conn_id,
@@ -1982,6 +1987,7 @@ static bool server_local_send_remote_chunk(struct server_local* s,
 		free(block);
 		return false;
 	}
+	rc->chunks_in_flight++;
 	/* ownership of block passes to the host */
 	net_host_enqueue(rc->slots[0], &(struct client_rpc) {
 		.type = CRPC_CHUNK,
@@ -2132,8 +2138,11 @@ static void server_local_replicate(struct server_local* s) {
 			}, true);
 		}
 
-		/* send loaded chunks in range, nearest rings first */
-		int budget = REMOTE_CHUNKS_PER_TICK;
+		/* send loaded chunks in range, nearest rings first, but never more
+		 * than the client can keep up with */
+		int budget = REMOTE_CHUNK_WINDOW - rc->chunks_in_flight;
+		if(budget > REMOTE_CHUNKS_PER_TICK)
+			budget = REMOTE_CHUNKS_PER_TICK;
 		for(int k = 0; k < rc->nslots && budget > 0; k++) {
 			int slot = rc->slots[k];
 			struct server_player* p = s->players[slot];
@@ -2182,6 +2191,102 @@ static void server_local_player_equip(struct server_player* p,
 	inventory_get_hotbar_item(&p->inventory, &out[0]);
 	for(int k = 0; k < 4; k++)
 		inventory_get_slot(&p->inventory, INVENTORY_SLOT_ARMOR + k, &out[1 + k]);
+}
+
+/* ------------------------------------------------- interest management */
+
+#define INTEREST_EVENT_RANGE 64.0F /* blocks: sounds, particles, hit effects */
+
+static struct server_local* interest_server = NULL;
+
+static bool interest_near(struct server_local* s,
+						  const struct server_remote_client* rc,
+						  const float* pos) {
+	for(int k = 0; k < rc->nslots; k++) {
+		struct server_player* p = s->players[rc->slots[k]];
+		if(!p->active || !p->has_pos)
+			continue;
+		float dx = (float)p->x - pos[0], dy = (float)p->y - pos[1],
+			  dz = (float)p->z - pos[2];
+		if(dx * dx + dy * dy + dz * dz
+		   <= INTEREST_EVENT_RANGE * INTEREST_EVENT_RANGE)
+			return true;
+	}
+	return false;
+}
+
+static bool interest_has_chunk(const struct server_remote_client* rc,
+							   enum world_dim dim, float x, float z) {
+	return chunk_set_has(&rc->sent, dim,
+						 WCOORD_CHUNK_OFFSET((w_coord_t)floorf(x)),
+						 WCOORD_CHUNK_OFFSET((w_coord_t)floorf(z)));
+}
+
+/* Broadcasts that only matter near their position go only to the remote
+ * connections that can see them (server thread, via svout). */
+static bool server_local_fanout(const struct client_rpc* call, bool block) {
+	struct server_local* s = interest_server;
+	if(!s || s->remote_count == 0)
+		return false;
+
+	enum { BY_CHUNK, BY_RANGE } mode;
+	enum world_dim dim = WORLD_DIM_OVERWORLD;
+	float pos[3];
+	struct entity* e = NULL;
+
+	switch(call->type) {
+		case CRPC_SET_BLOCK:
+			mode = BY_CHUNK;
+			dim = call->payload.set_block.dimension;
+			pos[0] = (float)call->payload.set_block.x;
+			pos[2] = (float)call->payload.set_block.z;
+			break;
+		case CRPC_ENTITY_MOVE: {
+			struct entity** ep = dict_entity_get(
+				s->entities, call->payload.entity_move.entity_id);
+			if(!ep || !*ep)
+				return false;
+			e = *ep;
+			mode = BY_CHUNK;
+			dim = server_local_entity_dim(s, e);
+			glm_vec3_copy((float*)call->payload.entity_move.pos, pos);
+		} break;
+		case CRPC_PLAY_SOUND:
+			if(!call->payload.play_sound.positional)
+				return false;
+			mode = BY_RANGE;
+			glm_vec3_copy((float*)call->payload.play_sound.pos, pos);
+			break;
+		case CRPC_PARTICLES:
+			mode = BY_RANGE;
+			glm_vec3_copy((float*)call->payload.particles.pos, pos);
+			break;
+		case CRPC_ENTITY_HURT:
+		case CRPC_ENTITY_DEATH: {
+			uint32_t id = call->type == CRPC_ENTITY_HURT
+				? call->payload.entity_hurt.entity_id
+				: call->payload.entity_death.entity_id;
+			struct entity** ep = dict_entity_get(s->entities, id);
+			if(!ep || !*ep)
+				return false;
+			mode = BY_RANGE;
+			glm_vec3_copy((*ep)->pos, pos);
+		} break;
+		default:
+			return false; /* spawns, players, time, ...: everyone */
+	}
+
+	for(int i = 0; i < s->remote_count; i++) {
+		struct server_remote_client* rc = s->remote_clients + i;
+		if(rc->nslots == 0)
+			continue;
+		bool wants = mode == BY_CHUNK
+			? interest_has_chunk(rc, dim, pos[0], pos[2])
+			: interest_near(s, rc, pos);
+		if(wants)
+			net_host_enqueue(rc->slots[0], call, block);
+	}
+	return true;
 }
 
 /* Forward a player's new position to the other consoles right away (as
@@ -2987,6 +3092,18 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		  }
 		  break;
 		}
+		case SRPC_CHUNK_ACK:
+		  for(int i = 0; i < s->remote_count; i++) {
+		    struct server_remote_client* rc = s->remote_clients + i;
+		    for(int k = 0; k < rc->nslots; k++) {
+		      if(rc->slots[k] != pid)
+		        continue;
+		      rc->chunks_in_flight -= call->payload.chunk_ack.count;
+		      if(rc->chunks_in_flight < 0)
+		        rc->chunks_in_flight = 0;
+		    }
+		  }
+		  break;
 		case SRPC_VEHICLE_STATE: {
 		  /* the rider drives its vehicle; keep the server copy in place and
 		   * show it to the other consoles */
@@ -5030,6 +5147,8 @@ void server_local_create(struct server_local* s) {
 	server_local_ensure_players(s, SERVER_INITIAL_PLAYER_SLOTS);
 	server_local_set_local_players(s, 1);
 #endif
+	interest_server = s;
+	svout_set_fanout(server_local_fanout);
 
 	struct thread t;
 	/* Großer Stack (128 KB): der Server-Tick hat die tiefste Aufrufkette

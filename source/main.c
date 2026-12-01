@@ -326,10 +326,17 @@ static void *cp_logger(void *arg) {
 #ifdef PLATFORM_WII
 static void *xfb2 = NULL;
 
+/* libogc: registers the "soc:" device behind the POSIX socket functions
+ * (socket/recv/poll/close, used by the multiplayer code). Only if_config()
+ * calls it internally, net_init() does not -- and it has no public header. */
+int socInit(void);
+
 static void *net_thread(void *arg) {
     int ret = net_init();
-    if (ret >= 0)
+    if (ret >= 0) {
+        socInit();
         *((int*)arg) = 1;   // net_ready setzen
+    }
     return NULL;
 }
 

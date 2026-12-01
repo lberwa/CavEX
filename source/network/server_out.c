@@ -22,6 +22,11 @@
 #include "server_out.h"
 
 static volatile svout_remote_fn remote_send = NULL;
+static volatile svout_fanout_fn fanout = NULL;
+
+void svout_set_fanout(svout_fanout_fn fn) {
+	fanout = fn;
+}
 
 void svout_set_remote(svout_remote_fn fn) {
 	remote_send = fn;
@@ -106,7 +111,8 @@ static bool svout_deliver(struct client_rpc* call, bool block) {
 	}
 
 	if(remote) {
-		if(route == SVOUT_ROUTE_ALL)
+		svout_fanout_fn fan = fanout;
+		if(route == SVOUT_ROUTE_ALL && !(fan && fan(call, block)))
 			remote(SVOUT_BROADCAST, call, block);
 		else if(route == SVOUT_ROUTE_PLAYER && slot >= SVOUT_LOCAL_SLOTS)
 			ok = remote(slot, call, block);

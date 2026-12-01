@@ -234,6 +234,8 @@ struct server_remote_client {
 	int nslots;
 	uint16_t slots[4];
 	struct chunk_set sent;
+	/* chunks sent but not yet imported by the client (SRPC_CHUNK_ACK) */
+	int chunks_in_flight;
 };
 
 struct server_local {

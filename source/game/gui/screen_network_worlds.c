@@ -26,6 +26,7 @@
 #include "../../graphics/gui_util.h"
 #include "../../network/net_client.h"
 #include "../../network/net_lan.h"
+#include "../../network/net_socket.h"
 #include "../../network/protocol.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
@@ -55,6 +56,8 @@ void screen_network_worlds_message(const char* msg) {
 	snprintf(next_message, sizeof(next_message), "%s", msg ? msg : "");
 }
 
+static void nworlds_try_browse(void);
+
 static uint32_t now_ms(void) {
 	return (uint32_t)time_diff_ms(t0, time_get());
 }
@@ -70,16 +73,30 @@ static void screen_nworlds_reset(struct screen* s, int width, int height) {
 	gstate_set_capture_input_all(false);
 	t0 = time_get();
 	last_browse_try = 0;
-	browsing = net_lan_browse_start();
 	connecting = false;
 	world_count = 0;
 	requested = -2;
-	snprintf(status, sizeof(status), "%s",
-			 browsing ? "Searching for LAN worlds ..." : "Network not ready");
+	nworlds_try_browse();
 	if(next_message[0]) {
 		snprintf(status, sizeof(status), "%s", next_message);
 		next_message[0] = 0;
 	}
+}
+
+/* open the LAN listener; the status line says why it does not work yet */
+static void nworlds_try_browse(void) {
+	if(!gstate.network) {
+		/* Wii: net_init() still running in the background (or no Wi-Fi) */
+		browsing = false;
+		snprintf(status, sizeof(status), "Waiting for network ...");
+		return;
+	}
+	browsing = net_lan_browse_start();
+	if(browsing)
+		snprintf(status, sizeof(status), "Searching for LAN worlds ...");
+	else
+		snprintf(status, sizeof(status), "LAN socket: %s",
+				 nsock_last_error());
 }
 
 static void nworlds_leave(void) {
@@ -91,11 +108,9 @@ static void screen_nworlds_update(struct screen* s, float dt) {
 	uint32_t now = now_ms();
 
 	/* the Wii brings its network up in the background: retry */
-	if(!browsing && now - last_browse_try > 1000) {
+	if(!browsing && !connecting && now - last_browse_try > 1000) {
 		last_browse_try = now;
-		browsing = net_lan_browse_start();
-		if(browsing && !connecting)
-			snprintf(status, sizeof(status), "Searching for LAN worlds ...");
+		nworlds_try_browse();
 	}
 	if(browsing && !connecting)
 		world_count = net_lan_browse_poll(worlds, now);

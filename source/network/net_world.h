@@ -33,6 +33,8 @@ void net_world_loaded(void);
 void net_world_leave(void);
 
 bool net_world_lan_open(void);
+/* why hosting could not start (NULL = no error) */
+const char* net_world_lan_error(void);
 /* toggle in game settings: starts/stops hosting and stores the flag */
 void net_world_set_lan_open(bool open);
 

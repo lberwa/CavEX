@@ -31,6 +31,8 @@ void net_conn_init(struct net_conn* c, int fd, uint32_t now_ms) {
 	c->fd = fd;
 	wire_init(&c->in);
 	wire_init(&c->out);
+	c->in_pos = 0;
+	c->out_pos = 0;
 	c->peeked_len = 0;
 	c->last_recv_ms = now_ms;
 	c->last_ping_ms = now_ms;
@@ -44,8 +46,23 @@ void net_conn_close(struct net_conn* c) {
 	c->fd = NSOCK_INVALID;
 	wire_free(&c->in);
 	wire_free(&c->out);
+	c->in_pos = 0;
+	c->out_pos = 0;
 	c->peeked_len = 0;
 	c->closed = true;
+}
+
+/* drop consumed bytes at the front, but only once in a while */
+#define NET_CONN_COMPACT (256u * 1024u)
+
+static void net_conn_compact(struct wire_buf* b, size_t* pos) {
+	if(*pos == b->len) {
+		b->len = 0;
+		*pos = 0;
+	} else if(*pos >= NET_CONN_COMPACT) {
+		wire_consume(b, *pos);
+		*pos = 0;
+	}
 }
 
 static void net_conn_fail(struct net_conn* c) {
@@ -61,7 +78,8 @@ bool net_conn_pump(struct net_conn* c, uint32_t now_ms) {
 		return false;
 
 	/* receive */
-	while(c->in.len < NET_CONN_MAX_INPUT) {
+	net_conn_compact(&c->in, &c->in_pos);
+	while(c->in.len - c->in_pos < NET_CONN_MAX_INPUT) {
 		uint8_t* dst = wire_reserve(&c->in, NET_CONN_READ_CHUNK);
 		if(!dst) {
 			net_conn_fail(c);
@@ -87,18 +105,20 @@ bool net_conn_pump(struct net_conn* c, uint32_t now_ms) {
 	}
 
 	/* send */
-	while(c->out.len > 0) {
-		int n = nsock_send(c->fd, c->out.data, c->out.len);
+	while(c->out_pos < c->out.len) {
+		int n = nsock_send(c->fd, c->out.data + c->out_pos,
+						   c->out.len - c->out_pos);
 		if(n == NSOCK_CLOSED) {
 			net_conn_fail(c);
 			return false;
 		}
 		if(n == NSOCK_WOULD_BLOCK)
 			break;
-		wire_consume(&c->out, (size_t)n);
+		c->out_pos += (size_t)n;
 	}
+	net_conn_compact(&c->out, &c->out_pos);
 
-	if(c->out.oom || c->out.len > NET_CONN_MAX_PENDING
+	if(c->out.oom || c->out.len - c->out_pos > NET_CONN_MAX_PENDING
 	   || now_ms - c->last_recv_ms > NET_CONN_TIMEOUT_MS) {
 		net_conn_fail(c);
 		return false;
@@ -112,7 +132,8 @@ int net_conn_peek(struct net_conn* c, uint8_t* type,
 	assert(c && type && payload);
 	const uint8_t* data;
 	size_t data_len;
-	int res = proto_frame_peek(c->in.data, c->in.len, type, &data, &data_len,
+	int res = proto_frame_peek(c->in.data + c->in_pos, c->in.len - c->in_pos,
+							   type, &data, &data_len,
 							   &c->peeked_len);
 	if(res < 0) {
 		net_conn_fail(c);
@@ -127,8 +148,8 @@ int net_conn_peek(struct net_conn* c, uint8_t* type,
 }
 
 void net_conn_pop(struct net_conn* c) {
-	assert(c && c->peeked_len <= c->in.len);
-	wire_consume(&c->in, c->peeked_len);
+	assert(c && c->in_pos + c->peeked_len <= c->in.len);
+	c->in_pos += c->peeked_len;
 	c->peeked_len = 0;
 }
 
@@ -141,5 +162,9 @@ void net_conn_end(struct net_conn* c, size_t frame_start) {
 }
 
 bool net_conn_want_write(const struct net_conn* c) {
-	return !c->closed && c->out.len > 0;
+	return !c->closed && c->out.len > c->out_pos;
+}
+
+size_t net_conn_pending(const struct net_conn* c) {
+	return c->closed ? 0 : c->out.len - c->out_pos;
 }

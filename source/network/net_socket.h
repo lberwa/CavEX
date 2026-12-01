@@ -67,4 +67,8 @@ int nsock_udp_recv(int fd, void* data, size_t len, char* from,
 
 void nsock_close(int fd);
 
+/* what the last failed open/connect call was and why, e.g.
+ * "socket() failed (19: No such device)" -- for status lines in the UI */
+const char* nsock_last_error(void);
+
 #endif

@@ -36,11 +36,7 @@ void proto_frame_end(struct wire_buf* b, size_t frame_start) {
 	if(b->oom)
 		return;
 	uint32_t len = (uint32_t)(b->len - frame_start - 4);
-	uint8_t* p = b->data + frame_start;
-	p[0] = (uint8_t)(len >> 24);
-	p[1] = (uint8_t)(len >> 16);
-	p[2] = (uint8_t)(len >> 8);
-	p[3] = (uint8_t)len;
+	wire_put_u32_at(b->data + frame_start, len);
 }
 
 int proto_frame_peek(const uint8_t* data, size_t len, uint8_t* type,
@@ -48,8 +44,7 @@ int proto_frame_peek(const uint8_t* data, size_t len, uint8_t* type,
 					 size_t* frame_len) {
 	if(len < 4)
 		return 0;
-	uint32_t n = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16)
-		| ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+	uint32_t n = wire_peek_u32(data);
 	if(n < 1 || n > PROTO_MAX_FRAME)
 		return -1;
 	if(len < 4 + (size_t)n)
@@ -274,6 +269,9 @@ bool proto_write_server_rpc(struct wire_buf* b, const struct server_rpc* c,
 			wire_i32(b, c->payload.server_config.chunk_build_per_tick);
 			wire_i32(b, c->payload.server_config.chunk_build_budget_ms);
 			break;
+		case SRPC_CHUNK_ACK:
+			wire_u16(b, c->payload.chunk_ack.count);
+			break;
 		case SRPC_VEHICLE_STATE:
 			wire_u32(b, c->payload.vehicle_state.entity_id);
 			w_vec3(b, c->payload.vehicle_state.pos);
@@ -415,6 +413,9 @@ enum proto_result proto_read_server_rpc(struct wire_reader* r,
 			c->payload.server_config.chunk_build_per_tick = wire_get_i32(r);
 			c->payload.server_config.chunk_build_budget_ms = wire_get_i32(r);
 			break;
+		case SRPC_CHUNK_ACK:
+			c->payload.chunk_ack.count = wire_get_u16(r);
+			break;
 		case SRPC_VEHICLE_STATE:
 			c->payload.vehicle_state.entity_id = wire_get_u32(r);
 			r_vec3(r, c->payload.vehicle_state.pos);
@@ -470,11 +471,7 @@ static bool w_chunk(struct wire_buf* b, const struct client_rpc* c) {
 		return false;
 	b->len = (size_t)(out - b->data) + comp_len; /* trim unused bound */
 
-	uint8_t* p = b->data + len_pos;
-	p[0] = (uint8_t)(comp_len >> 24);
-	p[1] = (uint8_t)(comp_len >> 16);
-	p[2] = (uint8_t)(comp_len >> 8);
-	p[3] = (uint8_t)comp_len;
+	wire_put_u32_at(b->data + len_pos, (uint32_t)comp_len);
 	return true;
 }
 

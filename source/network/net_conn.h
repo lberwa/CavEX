@@ -38,8 +38,12 @@
 
 struct net_conn {
 	int fd;
-	struct wire_buf in;  /* received, not yet consumed */
-	struct wire_buf out; /* queued, not yet sent */
+	struct wire_buf in;  /* received; bytes before in_pos are consumed */
+	struct wire_buf out; /* queued; bytes before out_pos are already sent */
+	/* read offsets instead of memmove per send/frame: shifting megabytes of
+	 * backlog after every partial send is far too slow on the Wii */
+	size_t in_pos;
+	size_t out_pos;
 	size_t peeked_len;   /* size of the frame returned by net_conn_peek */
 	uint32_t last_recv_ms;
 	uint32_t last_ping_ms;
@@ -67,5 +71,7 @@ size_t net_conn_begin(struct net_conn* c, enum proto_msg type);
 void net_conn_end(struct net_conn* c, size_t frame_start);
 
 bool net_conn_want_write(const struct net_conn* c);
+/* bytes queued but not yet handed to the socket */
+size_t net_conn_pending(const struct net_conn* c);
 
 #endif

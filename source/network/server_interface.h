@@ -56,6 +56,7 @@ enum server_rpc_type {
 	SRPC_CLIENT_SETTINGS, /* per-player client settings, sent on change */
 	SRPC_SERVER_CONFIG,   /* host-only server tuning (ignored from remote) */
 	SRPC_VEHICLE_STATE,   /* rider reports its boat/minecart (10 Hz) */
+	SRPC_CHUNK_ACK,       /* remote client imported N chunks (flow control) */
 	/* internal, sent by the network host thread only (never on the wire) */
 	SRPC_PLAYER_JOIN,  /* remote player got slot player_id */
 	SRPC_PLAYER_LEAVE, /* remote player in slot player_id disconnected */
@@ -104,6 +105,9 @@ struct server_rpc {
 			int chunk_build_per_tick;
 			int chunk_build_budget_ms;
 		} server_config;
+		struct {
+			uint16_t count;
+		} chunk_ack;
 		struct {
 			uint32_t entity_id;
 			float pos[3];

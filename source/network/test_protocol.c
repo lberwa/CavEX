@@ -218,7 +218,7 @@ static void check_client_roundtrip(const struct client_rpc* in, const char* name
 }
 
 static void test_server_rpcs(void) {
-	for(int type = 0; type <= SRPC_VEHICLE_STATE; type++) {
+	for(int type = 0; type <= SRPC_CHUNK_ACK; type++) {
 		if(type == SRPC_LOAD_WORLD)
 			continue; /* holds a string_t, tested separately */
 		for(int round = 0; round < 8; round++) {

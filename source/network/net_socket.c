@@ -41,15 +41,56 @@
 
 #include "net_socket.h"
 
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
+/* PC: a closed peer must not raise SIGPIPE. The Wii has no signals and IOS
+ * rejects the (BSD) MSG_NOSIGNAL value libogc defines -> send() would fail
+ * with EINVAL on every call, so never pass it there. */
+#if defined(PLATFORM_WII) || !defined(MSG_NOSIGNAL)
+#define NSOCK_SEND_FLAGS 0
+#else
+#define NSOCK_SEND_FLAGS MSG_NOSIGNAL
 #endif
+
+/* IOS (Wii) has its own flag value for non-blocking sockets and libogc's
+ * fcntl() passes it through unchanged (newlib's O_NONBLOCK is 0x4000, IOS
+ * expects 0x04). libogc's fcntl() also returns the raw negative IOS error
+ * instead of -1/errno, so only "< 0" means failure. */
+#ifdef PLATFORM_WII
+#define NSOCK_O_NONBLOCK 0x04
+#else
+#define NSOCK_O_NONBLOCK O_NONBLOCK
+#endif
+
+/* description of the last failure, for the UI */
+static char last_error[96] = "";
+
+static void nsock_error(const char* what, int code) {
+	snprintf(last_error, sizeof(last_error), "%s failed (%d: %s)", what, code,
+			 strerror(code));
+}
+
+/* record errno of a failed call, close fd, return NSOCK_INVALID */
+static int nsock_fail(int fd, const char* what) {
+	nsock_error(what, errno);
+	if(fd >= 0)
+		close(fd);
+	return NSOCK_INVALID;
+}
+
+const char* nsock_last_error(void) {
+	return last_error[0] ? last_error : "no error";
+}
 
 static bool nsock_set_nonblocking(int fd) {
 	int flags = fcntl(fd, F_GETFL, 0);
 	if(flags < 0)
 		flags = 0;
-	return fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
+	int res = fcntl(fd, F_SETFL, flags | NSOCK_O_NONBLOCK);
+	if(res < 0) {
+		/* libogc returns the negative error itself, POSIX -1 + errno */
+		nsock_error("fcntl(O_NONBLOCK)", res == -1 ? errno : -res);
+		return false;
+	}
+	return true;
 }
 
 static void nsock_set_nodelay(int fd) {
@@ -64,7 +105,7 @@ static bool nsock_would_block(void) {
 int nsock_listen(uint16_t port) {
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if(fd < 0)
-		return NSOCK_INVALID;
+		return nsock_fail(NSOCK_INVALID, "socket()");
 
 	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -75,8 +116,11 @@ int nsock_listen(uint16_t port) {
 	addr.sin_port = htons(port);
 	addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-	if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0
-	   || listen(fd, 8) < 0 || !nsock_set_nonblocking(fd)) {
+	if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
+		return nsock_fail(fd, "bind()");
+	if(listen(fd, 8) < 0)
+		return nsock_fail(fd, "listen()");
+	if(!nsock_set_nonblocking(fd)) {
 		close(fd);
 		return NSOCK_INVALID;
 	}
@@ -114,17 +158,21 @@ int nsock_connect(const char* host, uint16_t port) {
 	/* getaddrinfo is not implemented in libogc -> inet_pton / gethostbyname */
 	if(inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
 		struct hostent* he = gethostbyname(host);
-		if(!he || he->h_addrtype != AF_INET || !he->h_addr_list[0])
+		if(!he || he->h_addrtype != AF_INET || !he->h_addr_list[0]) {
+			snprintf(last_error, sizeof(last_error), "unknown host '%.40s'",
+					 host);
 			return NSOCK_INVALID;
+		}
 		memcpy(&addr.sin_addr, he->h_addr_list[0], sizeof(addr.sin_addr));
 	}
 
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if(fd < 0)
-		return NSOCK_INVALID;
+		return nsock_fail(NSOCK_INVALID, "socket()");
 
-	if(connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0
-	   || !nsock_set_nonblocking(fd)) {
+	if(connect(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
+		return nsock_fail(fd, "connect()");
+	if(!nsock_set_nonblocking(fd)) {
 		close(fd);
 		return NSOCK_INVALID;
 	}
@@ -135,11 +183,15 @@ int nsock_connect(const char* host, uint16_t port) {
 int nsock_send(int fd, const void* data, size_t len) {
 	if(len == 0)
 		return NSOCK_WOULD_BLOCK;
-	ssize_t n = send(fd, data, len, MSG_NOSIGNAL);
+	ssize_t n = send(fd, data, len, NSOCK_SEND_FLAGS);
 	if(n > 0)
 		return (int)n;
 	if(n < 0 && nsock_would_block())
 		return NSOCK_WOULD_BLOCK;
+	if(n < 0)
+		nsock_error("send()", errno);
+	else
+		snprintf(last_error, sizeof(last_error), "send() returned 0");
 	return NSOCK_CLOSED;
 }
 
@@ -151,7 +203,11 @@ int nsock_recv(int fd, void* data, size_t len) {
 		return (int)n;
 	if(n < 0 && nsock_would_block())
 		return NSOCK_WOULD_BLOCK;
-	return NSOCK_CLOSED; /* 0 = orderly shutdown by the peer */
+	if(n < 0)
+		nsock_error("recv()", errno);
+	else /* 0 = orderly shutdown by the peer */
+		snprintf(last_error, sizeof(last_error), "closed by the other side");
+	return NSOCK_CLOSED;
 }
 
 bool nsock_wait(const int* fds, const bool* want_write, int count,
@@ -179,7 +235,7 @@ bool nsock_wait(const int* fds, const bool* want_write, int count,
 int nsock_udp_open(uint16_t bind_port, bool broadcast) {
 	int fd = socket(AF_INET, SOCK_DGRAM, 0);
 	if(fd < 0)
-		return NSOCK_INVALID;
+		return nsock_fail(NSOCK_INVALID, "socket(UDP)");
 
 	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
@@ -192,10 +248,8 @@ int nsock_udp_open(uint16_t bind_port, bool broadcast) {
 		addr.sin_family = AF_INET;
 		addr.sin_port = htons(bind_port);
 		addr.sin_addr.s_addr = htonl(INADDR_ANY);
-		if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
-			close(fd);
-			return NSOCK_INVALID;
-		}
+		if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0)
+			return nsock_fail(fd, "bind(UDP)");
 	}
 
 	if(!nsock_set_nonblocking(fd)) {

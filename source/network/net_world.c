@@ -22,6 +22,7 @@
 
 #include "net_client.h"
 #include "net_host.h"
+#include "net_socket.h"
 #include "net_world.h"
 #include "protocol.h"
 
@@ -29,6 +30,7 @@
 
 static char world_path[512];
 static char world_name[48];
+static char lan_error[96];
 
 static void flag_path(char* out, size_t size) {
 	snprintf(out, size, "%s/%s", world_path, NET_WORLD_FLAG_FILE);
@@ -55,8 +57,13 @@ void net_world_loading(const char* path, const char* name) {
 }
 
 void net_world_loaded(void) {
-	if(flag_exists())
-		net_host_start(PROTO_DEFAULT_PORT, world_name);
+	lan_error[0] = 0;
+	if(flag_exists() && !net_host_start(PROTO_DEFAULT_PORT, world_name))
+		snprintf(lan_error, sizeof(lan_error), "%s", nsock_last_error());
+}
+
+const char* net_world_lan_error(void) {
+	return lan_error[0] ? lan_error : NULL;
 }
 
 void net_world_leave(void) {
@@ -71,9 +78,12 @@ bool net_world_lan_open(void) {
 void net_world_set_lan_open(bool open) {
 	char path[600];
 	flag_path(path, sizeof(path));
+	lan_error[0] = 0;
 	if(open) {
-		if(!net_host_start(PROTO_DEFAULT_PORT, world_name))
+		if(!net_host_start(PROTO_DEFAULT_PORT, world_name)) {
+			snprintf(lan_error, sizeof(lan_error), "%s", nsock_last_error());
 			return;
+		}
 		FILE* f = fopen(path, "wb");
 		if(f) {
 			fputs("1\n", f);

@@ -58,6 +58,9 @@ void wire_f64(struct wire_buf* b, double v);
 void wire_bytes(struct wire_buf* b, const void* data, size_t n);
 /* u16 length + bytes (no terminator) */
 void wire_str(struct wire_buf* b, const char* s);
+/* big-endian u32 at an arbitrary (unaligned) address, Wii-safe */
+void wire_put_u32_at(uint8_t* dst, uint32_t v);
+uint32_t wire_peek_u32(const uint8_t* src);
 
 /* bounds-checked input reader; after an error every getter returns 0 */
 struct wire_reader {

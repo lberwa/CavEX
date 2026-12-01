@@ -50,6 +50,12 @@ typedef bool (*svout_remote_fn)(uint16_t target, const struct client_rpc* call,
 								bool block);
 void svout_set_remote(svout_remote_fn fn);
 
+/* Optional per-connection fan-out for broadcasts (installed by the server):
+ * returns true if it delivered the message to the interested remote
+ * connections itself, false to fall back to a plain broadcast. */
+typedef bool (*svout_fanout_fn)(const struct client_rpc* call, bool block);
+void svout_set_fanout(svout_fanout_fn fn);
+
 void svout_rpc_send(struct client_rpc* call);
 /* never blocks; false if nothing could be delivered */
 bool svout_rpc_try_send(struct client_rpc* call);

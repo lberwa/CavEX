@@ -279,6 +279,8 @@ void clin_process(struct client_rpc* call) {
 					   call->payload.chunk.lighting_sky,
 					   call->payload.chunk.lighting_torch,
 					   call->payload.chunk.dimension);
+			if(net_client_active())
+				net_client_chunk_imported();
 			break;
 		case CRPC_UNLOAD_CHUNK:
 			world_unload_section(world_for_dim(call->payload.unload_chunk.dimension),

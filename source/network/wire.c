@@ -72,6 +72,58 @@ void wire_consume(struct wire_buf* b, size_t n) {
 	b->len -= n;
 }
 
+/* IMPORTANT (Wii): wire data sits at arbitrary, mostly unaligned offsets.
+ * With -Ofast GCC merges byte-wise big-endian accesses (the PowerPC's native
+ * order) plus a memcpy type pun into ONE word/float load or store, e.g.
+ * lfsx straight from the receive buffer -- an unaligned floating point
+ * access raises an alignment exception on Broadway and crashes. All buffer
+ * accesses therefore go through volatile byte pointers, and floats are
+ * converted via a union in registers / on the aligned stack. */
+typedef volatile uint8_t vbyte;
+
+union wire_f32_bits {
+	float f;
+	uint32_t u;
+};
+
+union wire_f64_bits {
+	double f;
+	uint64_t u;
+};
+
+static void put_u16(uint8_t* dst, uint16_t v) {
+	vbyte* p = dst;
+	p[0] = (uint8_t)(v >> 8);
+	p[1] = (uint8_t)v;
+}
+
+static void put_u32(uint8_t* dst, uint32_t v) {
+	vbyte* p = dst;
+	p[0] = (uint8_t)(v >> 24);
+	p[1] = (uint8_t)(v >> 16);
+	p[2] = (uint8_t)(v >> 8);
+	p[3] = (uint8_t)v;
+}
+
+static uint16_t get_u16(const uint8_t* src) {
+	const vbyte* p = src;
+	return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t get_u32(const uint8_t* src) {
+	const vbyte* p = src;
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
+		| ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+void wire_put_u32_at(uint8_t* dst, uint32_t v) {
+	put_u32(dst, v);
+}
+
+uint32_t wire_peek_u32(const uint8_t* src) {
+	return get_u32(src);
+}
+
 void wire_u8(struct wire_buf* b, uint8_t v) {
 	uint8_t* p = wire_reserve(b, 1);
 	if(p)
@@ -80,20 +132,14 @@ void wire_u8(struct wire_buf* b, uint8_t v) {
 
 void wire_u16(struct wire_buf* b, uint16_t v) {
 	uint8_t* p = wire_reserve(b, 2);
-	if(p) {
-		p[0] = (uint8_t)(v >> 8);
-		p[1] = (uint8_t)v;
-	}
+	if(p)
+		put_u16(p, v);
 }
 
 void wire_u32(struct wire_buf* b, uint32_t v) {
 	uint8_t* p = wire_reserve(b, 4);
-	if(p) {
-		p[0] = (uint8_t)(v >> 24);
-		p[1] = (uint8_t)(v >> 16);
-		p[2] = (uint8_t)(v >> 8);
-		p[3] = (uint8_t)v;
-	}
+	if(p)
+		put_u32(p, v);
 }
 
 void wire_u64(struct wire_buf* b, uint64_t v) {
@@ -118,15 +164,15 @@ void wire_bool(struct wire_buf* b, bool v) {
 }
 
 void wire_f32(struct wire_buf* b, float v) {
-	uint32_t bits;
-	memcpy(&bits, &v, sizeof(bits));
-	wire_u32(b, bits);
+	union wire_f32_bits c;
+	c.f = v;
+	wire_u32(b, c.u);
 }
 
 void wire_f64(struct wire_buf* b, double v) {
-	uint64_t bits;
-	memcpy(&bits, &v, sizeof(bits));
-	wire_u64(b, bits);
+	union wire_f64_bits c;
+	c.f = v;
+	wire_u64(b, c.u);
 }
 
 void wire_bytes(struct wire_buf* b, const void* data, size_t n) {
@@ -172,14 +218,12 @@ uint8_t wire_get_u8(struct wire_reader* r) {
 
 uint16_t wire_get_u16(struct wire_reader* r) {
 	const uint8_t* p = wire_get_view(r, 2);
-	return p ? (uint16_t)((p[0] << 8) | p[1]) : 0;
+	return p ? get_u16(p) : 0;
 }
 
 uint32_t wire_get_u32(struct wire_reader* r) {
 	const uint8_t* p = wire_get_view(r, 4);
-	return p ? ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16)
-			| ((uint32_t)p[2] << 8) | (uint32_t)p[3]
-			 : 0;
+	return p ? get_u32(p) : 0;
 }
 
 uint64_t wire_get_u64(struct wire_reader* r) {
@@ -205,17 +249,15 @@ bool wire_get_bool(struct wire_reader* r) {
 }
 
 float wire_get_f32(struct wire_reader* r) {
-	uint32_t bits = wire_get_u32(r);
-	float v;
-	memcpy(&v, &bits, sizeof(v));
-	return v;
+	union wire_f32_bits c;
+	c.u = wire_get_u32(r);
+	return c.f;
 }
 
 double wire_get_f64(struct wire_reader* r) {
-	uint64_t bits = wire_get_u64(r);
-	double v;
-	memcpy(&v, &bits, sizeof(v));
-	return v;
+	union wire_f64_bits c;
+	c.u = wire_get_u64(r);
+	return c.f;
 }
 
 bool wire_get_bytes(struct wire_reader* r, void* out, size_t n) {

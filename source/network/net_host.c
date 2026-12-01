@@ -127,7 +127,7 @@ static void conn_drop(int index) {
 		remote_players -= hc->nslots;
 		playing_conns--;
 	}
-	printf("[net_host] %s disconnected\n", hc->peer);
+	printf("[net_host] %s disconnected (%s)\n", hc->peer, nsock_last_error());
 	net_conn_close(&hc->c);
 	free(hc);
 	conns[index] = conns[--conn_count];

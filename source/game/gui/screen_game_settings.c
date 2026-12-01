@@ -303,8 +303,13 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 				if(net_world_lan_open())
 					snprintf(lan_label, sizeof(lan_label), "LAN: open (%d)",
 							 net_host_remote_players());
+				else if(net_world_lan_error())
+					snprintf(lan_label, sizeof(lan_label), "LAN failed, retry");
 				else
 					snprintf(lan_label, sizeof(lan_label), "Open to LAN");
+				if(net_world_lan_error() && !net_world_lan_open())
+					gutil_text(cx - 150, ROW_Y(rows - 1) + bh + 6,
+							   net_world_lan_error(), 12, true);
 				gutil_button(cx - 100, ROW_Y(3), 200, bh, lan_label, &set,
 							 LAN_TOGGLE, 0, 3);
 				back_row = 4;
