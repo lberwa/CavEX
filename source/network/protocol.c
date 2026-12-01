@@ -279,6 +279,10 @@ bool proto_write_server_rpc(struct wire_buf* b, const struct server_rpc* c,
 		case SRPC_CREATIVE_SAVED_REQUEST:
 		case SRPC_ITEM_USE:
 			break;
+		/* internal only, never sent over the network */
+		case SRPC_PLAYER_JOIN:
+		case SRPC_PLAYER_LEAVE:
+			return false;
 	}
 
 	return !b->oom;

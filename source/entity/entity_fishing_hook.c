@@ -27,6 +27,7 @@
 #include "../graphics/texture_atlas.h"
 #include "../item/items.h"
 #include "../network/client_interface.h"
+#include "../network/server_out.h"
 #include "../network/server_local.h"
 #include "../particle.h"
 #include "../platform/gfx.h"
@@ -115,7 +116,7 @@ static bool entity_fishing_hook_server_tick(struct entity* e,
 					e->data.fishing_hook.has_bite   = true;
 					e->data.fishing_hook.catch_item
 						= fishing_loot[rand() % FISHING_LOOT_COUNT];
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						.type = CRPC_FISHING_BITE,
 						.payload.fishing_bite.entity_id = e->id,
 					});

@@ -20,6 +20,7 @@
 #include "../block/blocks_data.h"
 #include "../game/game_state.h"
 #include "../network/client_interface.h"
+#include "../network/server_out.h"
 #include "../network/server_local.h"
 #include "../platform/gfx.h"
 #include "entity.h"
@@ -219,7 +220,7 @@ static bool entity_server_tick(struct entity* e, struct server_local* s) {
 			}
 
 			if(picked_up) {
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(best_pid)
 					.type = CRPC_PICKUP_ITEM,
 					.payload.pickup_item.entity_id = e->id,

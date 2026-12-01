@@ -59,7 +59,8 @@ static void controller_menu_select(int option) {
                 all_filled = false;
         if(all_filled) {
             sound_play(pcm_click);
-            menu_screen_set(&screen_select_world);
+            menu_screen_set(gstate.multiplayer_join ? &screen_network_worlds
+                                                    : &screen_select_world);
         }
         return;
     }

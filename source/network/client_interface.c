@@ -44,6 +44,7 @@
 #include "../sound/block_sound.h"
 #include "server_interface.h"
 #include "server_local.h"
+#include "net_client.h"
 
 #define CHUNK_STREAM_LOG(...) ((void)0)
 
@@ -468,6 +469,15 @@ void clin_process(struct client_rpc* call) {
 			break;
 		case CRPC_SET_BLOCK:
 		{
+			/* A remote client only holds the chunks near its own players; a
+			 * block change elsewhere must not create an empty chunk. */
+			if(net_client_active()) {
+				struct world* rw = world_for_dim(call->payload.set_block.dimension);
+				if(!dict_wsection_get(rw->sections, SECTION_TO_ID(
+					   WCOORD_CHUNK_OFFSET(call->payload.set_block.x),
+					   WCOORD_CHUNK_OFFSET(call->payload.set_block.z))))
+					break;
+			}
 			/* A successful placement is broadcast with the originating player.
 			 * Start that player's third-person arm animation on every client, so
 			 * split-screen observers see the same motion as the placing player. */
@@ -909,10 +919,15 @@ void clin_init() {
 /* Report client settings the server needs (view distance, player count, debug
  * flags) whenever they change. Not sent again until something changes; a full
  * queue just retries next frame. */
-static void clin_send_settings(void) {
-	static int last_vd = -1, last_count = -1;
-	static bool last_no_damage = false;
+static int last_vd = -1, last_count = -1;
+static bool last_no_damage = false;
 
+void clin_settings_invalidate(void) {
+	last_vd = -1;
+	last_count = -1;
+}
+
+static void clin_send_settings(void) {
 	int vd = gstate.settings.view_distance;
 #ifdef SPLITSCREEN
 	int count = splitscreen_player_count();

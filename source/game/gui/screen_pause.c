@@ -26,6 +26,8 @@
 #include "../../platform/input.h"
 #include "../../platform/time.h"
 #include "../game_state.h"
+#include "../../network/net_client.h"
+#include "../../network/net_world.h"
 #include "screen.h"
 
 #define GUI_WIDTH 176
@@ -54,6 +56,13 @@ static void screen_pause_update(struct screen* s, float dt) {
 		});
 		gstate.paused = false;
 
+		if(net_client_active()) {
+			net_world_leave();
+			gstate.world_loaded = false;
+			screen_set(&screen_mainmenu);
+			return;
+		}
+		net_world_leave();
 		screen_set(&screen_select_world);
 		svin_rpc_send(&(struct server_rpc) {
 			.type = SRPC_UNLOAD_WORLD,

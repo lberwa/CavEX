@@ -1,0 +1,48 @@
+/*
+	Copyright (c) 2026 lberwa
+
+	This file is part of CavEX.
+
+	CavEX is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	CavEX is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#ifndef NET_CLIENT_H
+#define NET_CLIENT_H
+
+/* Connection to a remote server. Runs on its own thread: connect, handshake,
+ * then all svin_* calls of the game go to the network and incoming server
+ * messages are pushed into the normal client inbox (clin), with server slots
+ * mapped back to local split-screen slots. */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+enum net_client_state {
+	NETC_IDLE,
+	NETC_CONNECTING, /* TCP connect + handshake running */
+	NETC_PLAYING,    /* welcomed, game messages flowing */
+	NETC_FAILED,     /* connect/handshake failed, see net_client_error() */
+	NETC_CLOSED,     /* connection lost after it was established */
+};
+
+/* start connecting (main thread); num_local = split-screen players */
+bool net_client_start(const char* host, uint16_t port, int num_local);
+/* disconnect and go back to the local server (main thread) */
+void net_client_stop(void);
+enum net_client_state net_client_state(void);
+const char* net_client_error(void);
+/* true while game messages go to a remote server */
+bool net_client_active(void);
+
+#endif

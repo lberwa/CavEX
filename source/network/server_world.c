@@ -27,6 +27,7 @@
 #include "../lighting.h"
 #include "../util.h"
 #include "client_interface.h"
+#include "server_out.h"
 #include "server_interface.h"
 #include "server_local.h"
 #include "server_world.h"
@@ -9321,9 +9322,9 @@ bool server_world_set_block(struct server_local* s, w_coord_t x, w_coord_t y, w_
 		if(s->placement_sync_pending)
 			s->placement_sync_pending = false;
 		if(redstone_visual_update)
-			clin_rpc_try_send(&set_block_call);
+			svout_rpc_try_send(&set_block_call);
 		else
-			clin_rpc_send(&set_block_call);
+			svout_rpc_send(&set_block_call);
 	}
 
     static const int dx[6] = {  1, -1,  0,  0,  0,  0 };
@@ -9798,7 +9799,7 @@ static void server_world_explosion_damage(struct server_local* s, vec3 center,
         float hd = sqrtf(dx * dx + dz * dz);
         float hx = hd > 0.01f ? dx / hd : 0.0f;
         float hz = hd > 0.01f ? dz / hd : 0.0f;
-        clin_rpc_send(&(struct client_rpc) {
+        svout_rpc_send(&(struct client_rpc) {
             CRPC_PLAYER_ID(i)
             .type = CRPC_PLAYER_KNOCKBACK,
             .payload.player_knockback.vel

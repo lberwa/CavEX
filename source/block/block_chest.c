@@ -20,6 +20,7 @@
 #include <math.h>
 
 #include "../network/client_interface.h"
+#include "../network/server_out.h"
 #include "../network/inventory_logic.h"
 #include "../network/server_local.h"
 #include "blocks.h"
@@ -160,7 +161,7 @@ static void onRightClick(struct server_local* s, struct item_data* it,
 	}
 
 	if(player->active_inventory == &player->inventory) {
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(pid)
 			.type = CRPC_OPEN_WINDOW,
 			.payload.window_open.window = chest_is_double(on)

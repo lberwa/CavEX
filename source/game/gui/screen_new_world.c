@@ -37,6 +37,7 @@
 #include "../../graphics/gui_util.h"
 #include "../../m-lib/m-string.h"
 #include "../../network/server_interface.h"
+#include "../../network/net_world.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
 #include "../../sound/sound.h"
@@ -275,7 +276,9 @@ static void new_world_generate(void) {
 #endif
 	string_init_set_str(rpc.payload.load_world.name, path);
 	rpc.payload.load_world.find_spawn = true; /* new world -> snap spawn to ground */
+	net_world_loading(path, world_name);
 	svin_rpc_send(&rpc);
+	net_world_loaded();
 
 	screen_set(&screen_generate_world);
 }

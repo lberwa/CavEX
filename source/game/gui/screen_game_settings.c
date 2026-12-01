@@ -27,6 +27,9 @@
 #include "../../platform/input.h"
 #include "../game_state.h"
 #include "../../network/server_interface.h"
+#include "../../network/net_client.h"
+#include "../../network/net_host.h"
+#include "../../network/net_world.h"
 #include "../../sound/sound.h"
 
 enum { // Menus
@@ -60,6 +63,7 @@ enum { // Buttons
     SET_GAMEMODE_PLAYER_ONE,
     SET_GAMEMODE_PLAYER_TWO,
     CREATIVE_ALL_ITEMS_TOGGLE,
+    LAN_TOGGLE,
 };
 
 static int8_t menu[4];
@@ -170,6 +174,11 @@ static void set(int s) {
 		case CREATIVE_ALL_ITEMS_TOGGLE:
 			gstate.settings.creative_all_items = !gstate.settings.creative_all_items;
 			break;
+
+		/* multiplayer: host this world on the LAN (stored per world) */
+		case LAN_TOGGLE:
+			net_world_set_lan_open(!net_world_lan_open());
+			break;
 	}
 }
 
@@ -192,7 +201,9 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 	/* Compact row layout: label on the left, controls on the right. The row
 	 * pitch adapts to the available height so everything fits even in a
 	 * split-screen quadrant. */
-	int rows = (menu[player] == MAIN) ? 4 : 5;
+	/* a remote client cannot host the world it is visiting */
+	bool can_host = !net_client_active();
+	int rows = (menu[player] == MAIN) ? (can_host ? 5 : 4) : 5;
 	int pitch = (vh - 8) / rows;
 	if(pitch > 56) pitch = 56;
 	if(pitch < 32) pitch = 32;
@@ -286,7 +297,20 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 			gutil_button(cx - 100, ROW_Y(0), 200, bh, "Graphics",  &choose, GRAPHICS, 0, 0);
 			gutil_button(cx - 100, ROW_Y(1), 200, bh, "Sound",     &choose, SOUND,    0, 1);
 			gutil_button(cx - 100, ROW_Y(2), 200, bh, "Game mode", &choose, GAMEMODE, 0, 2);
-			gutil_button(cx - 100, ROW_Y(3), 200, bh, "Back",      &set,    QUIT,     0, 3);
+			int back_row = 3;
+			if(can_host) {
+				static char lan_label[32];
+				if(net_world_lan_open())
+					snprintf(lan_label, sizeof(lan_label), "LAN: open (%d)",
+							 net_host_remote_players());
+				else
+					snprintf(lan_label, sizeof(lan_label), "Open to LAN");
+				gutil_button(cx - 100, ROW_Y(3), 200, bh, lan_label, &set,
+							 LAN_TOGGLE, 0, 3);
+				back_row = 4;
+			}
+			gutil_button(cx - 100, ROW_Y(back_row), 200, bh, "Back", &set,
+						 QUIT, 0, back_row);
 		}
 		break;
 	}

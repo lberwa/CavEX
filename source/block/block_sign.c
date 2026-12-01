@@ -18,6 +18,7 @@
 */
 
 #include "../network/client_interface.h"
+#include "../network/server_out.h"
 #include "../network/inventory_logic.h"
 #include "../network/server_local.h"
 #include "blocks.h"
@@ -131,7 +132,7 @@ static void onRightClick(struct server_local* s, struct item_data* it,
 						 enum side on_side) {
 	const uint8_t pid = s->active_player_id;
 	if(s->players[pid]->active_inventory == &s->players[pid]->inventory) {
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(pid)
 			.type = CRPC_OPEN_WINDOW,
 			.payload.window_open.window = WINDOWC_SIGN,

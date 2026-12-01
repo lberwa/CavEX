@@ -1,0 +1,48 @@
+/*
+	Copyright (c) 2026 lberwa
+
+	This file is part of CavEX.
+
+	CavEX is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	CavEX is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#ifndef NET_HOST_H
+#define NET_HOST_H
+
+/* Listen server: accepts remote clients on its own thread, performs the
+ * handshake, assigns server slots (>= SVOUT_LOCAL_SLOTS), forwards their RPCs
+ * into the server inbox and sends server messages to them. Announces the
+ * world on the LAN while running. */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "client_interface.h"
+
+/* start hosting (main thread); false if the port cannot be opened */
+bool net_host_start(uint16_t port, const char* world_name);
+/* stop hosting and disconnect everyone (main thread) */
+void net_host_stop(void);
+bool net_host_running(void);
+/* number of connected remote players (for the UI) */
+int net_host_remote_players(void);
+
+/* Server thread: queue a message for a remote slot or SVOUT_BROADCAST.
+ * The message is copied. For CRPC_CHUNK the malloc'd transfer block
+ * (payload.chunk.ids, PROTO_CHUNK_MAX_RAW bytes) is taken over and freed by
+ * the host - also when false is returned. */
+bool net_host_enqueue(uint16_t target, const struct client_rpc* call,
+					  bool block);
+
+#endif

@@ -37,6 +37,7 @@
 #include "../block/blocks_data.h"
 #include "../network/server_local.h"
 #include "../network/client_interface.h"
+#include "../network/server_out.h"
 #include "../network/server_interface.h"
 #include "../sound/sound.h"
 
@@ -1245,7 +1246,7 @@ static bool server_tick_creeper(struct entity* e, struct server_local* s) {
 
     mob_apply_gravity_or_swim(e, 1.7f);
 
-    clin_rpc_send(&(struct client_rpc){
+    svout_rpc_send(&(struct client_rpc){
         .type = CRPC_ENTITY_MOVE,
         .payload.entity_move.entity_id = e->id,
         .payload.entity_move.pos = {e->pos[0], e->pos[1], e->pos[2]}
@@ -1312,7 +1313,7 @@ static bool server_tick_zombie(struct entity* e, struct server_local* s) {
     entity_apply_gravity(e, GRAVITY);
     entity_apply_friction(e, e->on_ground ? 0.6f : 1.0f);
 
-    clin_rpc_send(&(struct client_rpc){
+    svout_rpc_send(&(struct client_rpc){
         .type = CRPC_ENTITY_MOVE,
         .payload.entity_move.entity_id = e->id,
         .payload.entity_move.pos = {e->pos[0], e->pos[1], e->pos[2]}
@@ -1436,7 +1437,7 @@ static bool server_tick_pig(struct entity* e, struct server_local* s) {
 
     mob_apply_gravity_or_swim(e, 1.2f);
 
-    clin_rpc_send(&(struct client_rpc){
+    svout_rpc_send(&(struct client_rpc){
         .type = CRPC_ENTITY_MOVE,
         .payload.entity_move.entity_id = e->id,
         .payload.entity_move.pos = {e->pos[0], e->pos[1], e->pos[2]}
@@ -1579,7 +1580,7 @@ static bool server_tick_sheep(struct entity* e, struct server_local* s) {
 
     mob_apply_gravity_or_swim(e, 1.2f);
 
-    clin_rpc_send(&(struct client_rpc){
+    svout_rpc_send(&(struct client_rpc){
         .type = CRPC_ENTITY_MOVE,
         .payload.entity_move.entity_id = e->id,
         .payload.entity_move.pos = {e->pos[0], e->pos[1], e->pos[2]}

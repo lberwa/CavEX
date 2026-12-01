@@ -176,6 +176,60 @@ bool nsock_wait(const int* fds, const bool* want_write, int count,
 	return ok;
 }
 
+int nsock_udp_open(uint16_t bind_port, bool broadcast) {
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if(fd < 0)
+		return NSOCK_INVALID;
+
+	int one = 1;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	if(broadcast)
+		setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof(one));
+
+	if(bind_port > 0) {
+		struct sockaddr_in addr;
+		memset(&addr, 0, sizeof(addr));
+		addr.sin_family = AF_INET;
+		addr.sin_port = htons(bind_port);
+		addr.sin_addr.s_addr = htonl(INADDR_ANY);
+		if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+			close(fd);
+			return NSOCK_INVALID;
+		}
+	}
+
+	if(!nsock_set_nonblocking(fd)) {
+		close(fd);
+		return NSOCK_INVALID;
+	}
+	return fd;
+}
+
+bool nsock_udp_broadcast(int fd, uint16_t port, const void* data, size_t len) {
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+	addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	return sendto(fd, data, len, 0, (struct sockaddr*)&addr, sizeof(addr))
+		== (ssize_t)len;
+}
+
+int nsock_udp_recv(int fd, void* data, size_t len, char* from,
+				   size_t from_size) {
+	struct sockaddr_in addr;
+	socklen_t addr_len = sizeof(addr);
+	ssize_t n = recvfrom(fd, data, len, 0, (struct sockaddr*)&addr, &addr_len);
+	if(n <= 0)
+		return NSOCK_WOULD_BLOCK;
+	if(from && from_size > 0) {
+		uint32_t ip = ntohl(addr.sin_addr.s_addr);
+		snprintf(from, from_size, "%u.%u.%u.%u", (ip >> 24) & 0xFF,
+				 (ip >> 16) & 0xFF, (ip >> 8) & 0xFF, ip & 0xFF);
+	}
+	return (int)n;
+}
+
 void nsock_close(int fd) {
 	if(fd >= 0) {
 		shutdown(fd, SHUT_RDWR);

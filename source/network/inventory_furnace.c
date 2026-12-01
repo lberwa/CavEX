@@ -20,6 +20,7 @@
 #include "../item/recipe.h"
 #include "../item/window_container.h"
 #include "client_interface.h"
+#include "server_out.h"
 #include "inventory_logic.h"
 #include "server_local.h"
 
@@ -101,7 +102,7 @@ void furnace_send_updates(struct server_local* s, w_coord_t x, w_coord_t y,
 		if(send_slots) {
 			for(size_t slot = 0; slot < FURNACE_SIZE_STORAGE; slot++) {
 				inv->items[slot] = furnace->items[slot];
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_INVENTORY_SLOT,
 					.payload.inventory_slot.window = WINDOWC_FURNACE,
@@ -112,7 +113,7 @@ void furnace_send_updates(struct server_local* s, w_coord_t x, w_coord_t y,
 		}
 
 		if(send_state) {
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				CRPC_PLAYER_ID(pid)
 				.type = CRPC_FURNACE_STATE,
 				.payload.furnace_state.window = WINDOWC_FURNACE,
@@ -277,7 +278,7 @@ static void inv_on_create(struct inventory* inv) {
 	set_inv_slot_clear(changes);
 
 	if(furnace) {
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(pid)
 			.type = CRPC_FURNACE_STATE,
 			.payload.furnace_state.window = WINDOWC_FURNACE,

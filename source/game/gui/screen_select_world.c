@@ -30,6 +30,7 @@
 #include "../../graphics/gfx_settings.h"
 #include "../../network/level_archive.h"
 #include "../../network/server_interface.h"
+#include "../../network/net_world.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
 #include "../../stack.h"
@@ -225,7 +226,10 @@ static void screen_sworld_update(struct screen* s, float dt) {
 				= (uint8_t)splitscreen_player_count();
 #endif
 			string_init_set(rpc.payload.load_world.name, opt.path);
+			net_world_loading(string_get_cstr(opt.path),
+							  string_get_cstr(opt.name));
 			svin_rpc_send(&rpc);
+			net_world_loaded();
 
 			screen_set(&screen_load_world);
 		}

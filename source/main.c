@@ -75,6 +75,7 @@
 #include "network/client_interface.h"
 #include "network/server_interface.h"
 #include "network/server_local.h"
+#include "network/net_client.h"
 #include "particle.h"
 #include "platform/gfx.h"
 #include "platform/input.h"
@@ -831,6 +832,13 @@ int main(int argc, char **argv)
 
 			ptime_t _prof_t0 = time_get();
 			clin_update();
+			/* lost the connection to a remote host -> back to the main menu */
+			if(net_client_state() == NETC_CLOSED) {
+				net_client_stop();
+				gstate.world_loaded = false;
+				gstate.paused = false;
+				screen_set(&screen_mainmenu);
+			}
 			hitch_clin_ms = time_diff_s(_prof_t0, time_get()) * 1000.0f;
 			gstate.stats.prof_clin_ms = gstate.stats.prof_clin_ms * 0.9f
 				+ hitch_clin_ms * 0.1f;

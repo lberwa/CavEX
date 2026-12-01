@@ -46,6 +46,9 @@ struct game_state {
 #endif
 	bool reboot;
 	bool network;
+	/* main menu "Multiplayer": the player/controller screens lead to the LAN
+	 * world list instead of the local world selection */
+	bool multiplayer_join;
 	int gerenderte_splitscreen_anzahl; 
 	int height2_icon;
 	bool game_run;

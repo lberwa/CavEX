@@ -31,6 +31,7 @@
 #include "server_world.h"
 #include "../entity/entity.h"
 #include "client_interface.h"
+#include "chunk_set.h"
 
 #define MAX_REGIONS 4
 /* obere Grenze in Chunks. Auf der Wii war 5 fuer 2-Spieler-Splitscreen NICHT
@@ -191,6 +192,11 @@ struct server_player {
 	int portal_ticks_sent; /* last value sent via CRPC_PORTAL_TICKS */
 	struct server_placement_record last_placement;
 	int view_distance;     /* requested by the client (SRPC_CLIENT_SETTINGS) */
+	/* Slot in use: local split-screen players occupy 0..num_players-1, remote
+	 * players slots >= SERVER_INITIAL_PLAYER_SLOTS. Inactive slots are
+	 * skipped by all gameplay loops. */
+	bool active;
+	bool remote;
 	bool portal_pending_active;
 	int portal_pending_x, portal_pending_z;
 	/* Ticks seit Beginn des Ladescreens; garantiert eine Mindest-Anzeigedauer
@@ -213,6 +219,15 @@ struct server_player {
 #define AWORLD(s) PWORLD(s, (s)->active_player_id)
 
 
+/* A remote connection (one console/PC) with its local players. Chunks are
+ * replicated per connection, so split-screen players share them. */
+struct server_remote_client {
+	uint32_t conn_id;
+	int nslots;
+	uint16_t slots[4];
+	struct chunk_set sent;
+};
+
 struct server_local {
 	struct random_gen rand_src;
 	/* Player slots, indexed by player id. Each player is allocated on its own
@@ -224,6 +239,10 @@ struct server_local {
 	 * The server never reads the client's gstate. */
 	int num_players;
 	bool debug_no_damage;
+	/* remote connections (network host) */
+	struct server_remote_client* remote_clients;
+	int remote_count;
+	int remote_cap;
 	/* host tuning (SRPC_SERVER_CONFIG) */
 	int chunk_build_per_tick;
 	int chunk_build_budget_ms;
@@ -327,6 +346,8 @@ enum world_dim server_local_entity_dim(const struct server_local* s,
 #define SERVER_INITIAL_PLAYER_SLOTS 4
 /* Grow the player table to at least n slots (new players are initialized). */
 void server_local_ensure_players(struct server_local* s, int n);
+/* Number of local split-screen players (slots 0..n-1 become active). */
+void server_local_set_local_players(struct server_local* s, int n);
 void server_local_create(struct server_local* s);
 bool server_local_try_portal(struct server_local* s, int x, int y, int z);
 void server_local_collapse_portal(struct server_local* s, int x, int y, int z);

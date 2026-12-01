@@ -42,6 +42,7 @@ extern struct screen screen_load_world;
 extern struct screen screen_generate_world;
 
 extern struct screen screen_select_world;
+extern struct screen screen_network_worlds;
 extern struct screen screen_new_world;
 extern struct screen screen_mainmenu;
 extern struct screen spieleranzahl_auswählen;

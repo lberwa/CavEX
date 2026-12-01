@@ -18,6 +18,7 @@
 */
 
 #include "../network/client_interface.h"
+#include "../network/server_out.h"
 #include "../network/server_local.h"
 #include "blocks.h"
 
@@ -120,7 +121,7 @@ static void onRightClick(struct server_local* s, struct item_data* it,
     }
 
     // Send the updated world time to the client
-    clin_rpc_send(&(struct client_rpc) {
+    svout_rpc_send(&(struct client_rpc) {
         .type = CRPC_TIME_SET,
         .payload.time_set = s->world_time
     });

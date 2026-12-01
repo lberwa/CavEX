@@ -46,7 +46,31 @@ void svin_process_messages(void (*process)(struct server_rpc*, void*),
 	}
 }
 
+static volatile svin_redirect_fn svin_redirect = NULL;
+
+void svin_set_redirect(svin_redirect_fn fn) {
+	svin_redirect = fn;
+}
+
 bool svin_rpc_try_send(struct server_rpc* call) {
+	assert(call);
+	svin_redirect_fn redirect = svin_redirect;
+	if(redirect)
+		return redirect(call, false);
+	return svin_local_try_send(call);
+}
+
+void svin_rpc_send(struct server_rpc* call) {
+	assert(call);
+	svin_redirect_fn redirect = svin_redirect;
+	if(redirect) {
+		redirect(call, true);
+		return;
+	}
+	svin_local_send(call);
+}
+
+bool svin_local_try_send(struct server_rpc* call) {
 	assert(call);
 
 	struct server_rpc* empty;
@@ -61,7 +85,7 @@ bool svin_rpc_try_send(struct server_rpc* call) {
 	return true;
 }
 
-void svin_rpc_send(struct server_rpc* call) {
+void svin_local_send(struct server_rpc* call) {
 	assert(call);
 
 	struct server_rpc* empty;

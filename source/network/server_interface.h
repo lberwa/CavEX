@@ -55,6 +55,9 @@ enum server_rpc_type {
 	SRPC_ENTITY_IGNITE, /* light a creeper's fuse with flint and steel */
 	SRPC_CLIENT_SETTINGS, /* per-player client settings, sent on change */
 	SRPC_SERVER_CONFIG,   /* host-only server tuning (ignored from remote) */
+	/* internal, sent by the network host thread only (never on the wire) */
+	SRPC_PLAYER_JOIN,  /* remote player got slot player_id */
+	SRPC_PLAYER_LEAVE, /* remote player in slot player_id disconnected */
 };
 
 #ifdef SPLITSCREEN
@@ -100,6 +103,10 @@ struct server_rpc {
 			int chunk_build_per_tick;
 			int chunk_build_budget_ms;
 		} server_config;
+		struct {
+			uint32_t conn_id; /* players of one connection share chunks */
+			char name[17];
+		} player_join;
 		struct {
 			w_coord_t x, y, z;
 			enum side side;
@@ -174,5 +181,16 @@ void svin_process_messages(void (*process)(struct server_rpc*, void*),
 						   void* user, bool block);
 bool svin_rpc_try_send(struct server_rpc* call);
 void svin_rpc_send(struct server_rpc* call);
+
+/* Always into the in-process server inbox, ignoring a redirect (used by the
+ * network host thread to feed remote players' RPCs to the local server). */
+bool svin_local_try_send(struct server_rpc* call);
+void svin_local_send(struct server_rpc* call);
+
+/* While connected to a remote server, every svin_rpc_* call goes to fn
+ * instead of the local server (NULL = back to the local server). fn must
+ * copy the call. */
+typedef bool (*svin_redirect_fn)(const struct server_rpc* call, bool block);
+void svin_set_redirect(svin_redirect_fn fn);
 
 #endif

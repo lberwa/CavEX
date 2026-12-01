@@ -45,6 +45,9 @@
 #include "../game/game_state.h"
 #endif
 #include "client_interface.h"
+#include "server_out.h"
+#include "net_host.h"
+#include "protocol.h"
 #include "inventory_logic.h"
 #include "server_interface.h"
 #include "server_local.h"
@@ -309,8 +312,8 @@ void server_stats_reset_gen(void) {
 static int server_local_requested_view_distance(const struct server_local* s) {
 	int vd = 0;
 #ifdef SPLITSCREEN
-	for(int i = 0; i < s->num_players && i < s->players_cap; i++)
-		if(s->players[i]->view_distance > vd)
+	for(int i = 0; i < s->players_cap; i++)
+		if(s->players[i]->active && s->players[i]->view_distance > vd)
 			vd = s->players[i]->view_distance;
 #else
 	vd = s->player.view_distance;
@@ -325,7 +328,7 @@ static void server_local_send_portal_ticks(struct server_local* s, int i) {
 	struct server_player* p = s->players[i];
 	if(p->portal_ticks == p->portal_ticks_sent)
 		return;
-	if(clin_rpc_try_send(&(struct client_rpc) {
+	if(svout_rpc_try_send(&(struct client_rpc) {
 		   CRPC_PLAYER_ID(i)
 		   .type = CRPC_PORTAL_TICKS,
 		   .payload.portal_ticks.ticks = (int16_t)p->portal_ticks,
@@ -1178,7 +1181,7 @@ static void server_local_switch_dimension(struct server_local* s, int player_id)
 	sp->portal_pending_x = target_x;
 	sp->portal_pending_z = target_z;
 
-	clin_rpc_send(&(struct client_rpc) {
+	svout_rpc_send(&(struct client_rpc) {
 		CRPC_PLAYER_ID(player_id)
 		.type = CRPC_PORTAL_LOADING,
 	});
@@ -1209,7 +1212,7 @@ struct entity* server_local_spawn_minecart(vec3 pos, struct server_local* s) {
         e->vel
     );
 
-    clin_rpc_send(&(struct client_rpc) {
+    svout_rpc_send(&(struct client_rpc) {
         .type = CRPC_SPAWN_MINECART,
         .payload.spawn_minecart.entity_id = e->id,
         .payload.spawn_minecart.pos       = { pos[0], pos[1], pos[2] },
@@ -1241,7 +1244,7 @@ struct entity* server_local_spawn_fishing_hook(vec3 pos, float rx, float ry,
 
     e->data.fishing_hook.owner_id = owner_id;
 
-    clin_rpc_send(&(struct client_rpc) {
+    svout_rpc_send(&(struct client_rpc) {
         .type = CRPC_SPAWN_FISHING_HOOK,
         .payload.spawn_fishing_hook.entity_id = e->id,
         .payload.spawn_fishing_hook.owner_id  = owner_id,
@@ -1267,7 +1270,7 @@ struct entity* server_local_spawn_boat(vec3 pos, float yaw,
     e->data.boat.yaw = yaw;
     e->orient[0] = yaw;
 
-    clin_rpc_send(&(struct client_rpc) {
+    svout_rpc_send(&(struct client_rpc) {
         .type = CRPC_SPAWN_BOAT,
         .payload.spawn_boat.entity_id = e->id,
         .payload.spawn_boat.pos       = { pos[0], pos[1], pos[2] },
@@ -1321,7 +1324,7 @@ struct entity* server_local_spawn_item(vec3 pos, struct item_data* it,
 			e->vel, (2.0F * rand_gen_flt(&s->rand_src) + 0.5F) * 0.1F, e->vel);
 	}
 
-	clin_rpc_send(&(struct client_rpc) {
+	svout_rpc_send(&(struct client_rpc) {
 		.type = CRPC_SPAWN_ITEM,
 		.payload.spawn_item.entity_id = e->id,
 		.payload.spawn_item.item = e->data.item.item,
@@ -1346,7 +1349,7 @@ struct entity* server_local_spawn_item_velocity(vec3 pos, struct item_data* it,
 	e->teleport(e, pos);
 	glm_vec3_copy(velocity, e->vel);
 
-	clin_rpc_send(&(struct client_rpc) {
+	svout_rpc_send(&(struct client_rpc) {
 		.type = CRPC_SPAWN_ITEM,
 		.payload.spawn_item.entity_id = e->id,
 		.payload.spawn_item.item = e->data.item.item,
@@ -1383,7 +1386,7 @@ struct entity* server_local_spawn_monster(vec3 pos, int monster_id,
 	glm_vec3_scale(
 		e->vel, (2.0F * rand_gen_flt(&s->rand_src) + 0.5F) * 0.1F, e->vel);
 
-	clin_rpc_send(&(struct client_rpc) {
+	svout_rpc_send(&(struct client_rpc) {
 		.type = CRPC_SPAWN_MONSTER,
 		.payload.spawn_monster.entity_id = e->id,
 		.payload.spawn_monster.monster_id = monster_id,
@@ -1428,7 +1431,7 @@ void server_local_send_inv_changes(uint8_t player_id, set_inv_slot_t changes,
 	while(!set_inv_slot_end_p(it)) {
 		size_t slot = *set_inv_slot_ref(it);
 
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(player_id)
 			.type = CRPC_INVENTORY_SLOT,
 			.payload.inventory_slot.window = window,
@@ -1460,7 +1463,7 @@ void server_local_set_player_food(struct server_local* s, int player_id,
 		saturation = (float)food;
 	player->food = food;
 	player->saturation = saturation;
-	clin_rpc_send(&(struct client_rpc) {
+	svout_rpc_send(&(struct client_rpc) {
 		CRPC_PLAYER_ID(player_id)
 		.type = CRPC_PLAYER_SET_FOOD,
 		.payload.player_set_food.food = food,
@@ -1524,7 +1527,7 @@ bool server_local_eat(struct server_local* s, int player_id, uint16_t item_id) {
 		if(item_id == ITEM_MUSHROOM_STEW)
 			inventory_set_slot(&player->inventory, slot,
 				(struct item_data) {.id = ITEM_BOWL, .count = 1, .durability = 0});
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(player_id)
 			.type = CRPC_INVENTORY_SLOT,
 			.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -1600,7 +1603,7 @@ void server_local_set_player_health(struct server_local* s, int player_id, short
 
 			if (item.id != 0) {
 				inventory_clear_slot(&player->inventory, i);
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(player_id)
 					.type = CRPC_INVENTORY_SLOT,
 					.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -1633,13 +1636,13 @@ void server_local_set_player_health(struct server_local* s, int player_id, short
 			player->portal_pending_respawn = true;
 			player->portal_pending_x = player->spawn_x;
 			player->portal_pending_z = player->spawn_z;
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				CRPC_PLAYER_ID(player_id)
 				.type = CRPC_PORTAL_LOADING,
 			});
 		} else {
 			/* In der Oberwelt gestorben → direkt respawnen, kein Ladescreen. */
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				CRPC_PLAYER_ID(player_id)
 				.type = CRPC_PLAYER_POS,
 				.payload.player_pos.position = {player->x, player->y, player->z},
@@ -1651,7 +1654,7 @@ void server_local_set_player_health(struct server_local* s, int player_id, short
 	}
 
 	//send updated health to client
-	clin_rpc_send(&(struct client_rpc) {
+	svout_rpc_send(&(struct client_rpc) {
 		CRPC_PLAYER_ID(player_id)
 		.type = CRPC_PLAYER_SET_HEALTH,
 		.payload.player_set_health.health = player->health
@@ -1749,18 +1752,18 @@ void server_local_sound(int player_id, enum sound_event_kind kind, uint16_t id,
 #endif
 	if(pos)
 		glm_vec3_copy((float*)pos, call.payload.play_sound.pos);
-	clin_rpc_try_send(&call);
+	svout_rpc_try_send(&call);
 }
 
 void server_local_entity_hurt(uint32_t entity_id) {
-	clin_rpc_try_send(&(struct client_rpc) {
+	svout_rpc_try_send(&(struct client_rpc) {
 		.type = CRPC_ENTITY_HURT,
 		.payload.entity_hurt.entity_id = entity_id,
 	});
 }
 
 void server_local_entity_death(uint32_t entity_id) {
-	clin_rpc_try_send(&(struct client_rpc) {
+	svout_rpc_try_send(&(struct client_rpc) {
 		.type = CRPC_ENTITY_DEATH,
 		.payload.entity_death.entity_id = entity_id,
 	});
@@ -1775,7 +1778,7 @@ void server_local_particles(enum particle_event_kind kind, const float* pos,
 		.payload.particles.dimension = dimension,
 	};
 	glm_vec3_copy((float*)pos, call.payload.particles.pos);
-	clin_rpc_try_send(&call);
+	svout_rpc_try_send(&call);
 }
 
 enum world_dim server_local_entity_dim(const struct server_local* s,
@@ -1786,14 +1789,326 @@ enum world_dim server_local_entity_dim(const struct server_local* s,
 
 bool place_block = false;
 
+/* ----------------------------------------------------- remote players */
+
+/* chunks a remote client gets per tick (per connection) */
+#define REMOTE_CHUNKS_PER_TICK 6
+
+static struct server_remote_client*
+server_local_remote_client(struct server_local* s, uint32_t conn_id,
+						   bool create) {
+	for(int i = 0; i < s->remote_count; i++)
+		if(s->remote_clients[i].conn_id == conn_id)
+			return s->remote_clients + i;
+	if(!create)
+		return NULL;
+	if(s->remote_count >= s->remote_cap) {
+		int cap = s->remote_cap ? s->remote_cap * 2 : 4;
+		struct server_remote_client* n
+			= realloc(s->remote_clients, sizeof(*n) * (size_t)cap);
+		if(!n)
+			return NULL;
+		s->remote_clients = n;
+		s->remote_cap = cap;
+	}
+	struct server_remote_client* rc = s->remote_clients + s->remote_count++;
+	memset(rc, 0, sizeof(*rc));
+	rc->conn_id = conn_id;
+	chunk_set_init(&rc->sent);
+	return rc;
+}
+
+static void server_local_remote_clear(struct server_local* s) {
+	for(int i = 0; i < s->remote_count; i++)
+		chunk_set_free(&s->remote_clients[i].sent);
+	s->remote_count = 0;
+}
+
+static void server_local_player_join(struct server_local* s, int slot,
+									 uint32_t conn_id) {
+	if(slot < SVOUT_LOCAL_SLOTS || !s->world_initialized)
+		return;
+	server_local_ensure_players(s, slot + 1);
+	struct server_remote_client* rc
+		= server_local_remote_client(s, conn_id, true);
+	if(!rc || rc->nslots >= 4)
+		return;
+	rc->slots[rc->nslots++] = (uint16_t)slot;
+
+	struct server_player* p = s->players[slot];
+	struct server_player* host = s->players[0];
+	inventory_clear(&p->inventory);
+	p->active_inventory = &p->inventory;
+	p->active = true;
+	p->remote = true;
+	p->dimension = WORLD_DIM_OVERWORLD;
+	p->spawn_x = host->spawn_x;
+	p->spawn_y = host->spawn_y;
+	p->spawn_z = host->spawn_z;
+	p->x = host->spawn_x + 0.5 + (double)(rc->nslots - 1);
+	p->y = host->spawn_y + 0.5;
+	p->z = host->spawn_z + 0.5;
+	p->rx = p->ry = 0.0F;
+	p->vel_y = p->old_vel_y = 0.0F;
+	p->fall_distance = 0.0F;
+	p->health = MAX_PLAYER_HEALTH;
+	p->food = MAX_PLAYER_FOOD;
+	p->saturation = MAX_PLAYER_FOOD;
+	p->exhaustion = 0.0F;
+	p->oxygen = MAX_OXYGEN;
+	p->creative = host->creative;
+	p->portal_ticks = 0;
+	p->portal_ticks_sent = -1;
+	p->portal_pending_active = false;
+	p->portal_cooldown = false;
+	p->view_distance = 0;
+	p->has_pos = true;
+	p->finished_loading = false;
+
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_WORLD_RESET,
+		.payload.world_reset.dimension = WORLD_DIM_OVERWORLD,
+	});
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_PLAYER_POS,
+		.payload.player_pos.position = {p->x, p->y, p->z},
+		.payload.player_pos.rotation = {p->rx, p->ry},
+	});
+	svout_rpc_send(&(struct client_rpc) {
+		.type = CRPC_TIME_SET,
+		.payload.time_set = s->world_time,
+	});
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_PLAYER_SET_HEALTH,
+		.payload.player_set_health.health = p->health,
+	});
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_PLAYER_SET_FOOD,
+		.payload.player_set_food.food = p->food,
+		.payload.player_set_food.saturation = p->saturation,
+	});
+}
+
+static void server_local_player_leave(struct server_local* s, int slot) {
+	if(slot < SVOUT_LOCAL_SLOTS || slot >= s->players_cap)
+		return;
+	struct server_player* p = s->players[slot];
+	p->active = false;
+	p->remote = false;
+	p->has_pos = false;
+	p->finished_loading = false;
+
+	for(int i = 0; i < s->remote_count; i++) {
+		struct server_remote_client* rc = s->remote_clients + i;
+		for(int k = 0; k < rc->nslots; k++) {
+			if(rc->slots[k] != slot)
+				continue;
+			rc->slots[k] = rc->slots[--rc->nslots];
+			if(rc->nslots == 0) {
+				chunk_set_free(&rc->sent);
+				s->remote_clients[i] = s->remote_clients[--s->remote_count];
+			}
+			return;
+		}
+	}
+}
+
+static int server_local_remote_vd(const struct server_player* p) {
+	int vd = g_effective_view_distance;
+	if(p->view_distance > 0 && p->view_distance < vd)
+		vd = p->view_distance;
+	return vd < MIN_VIEW_DISTANCE ? MIN_VIEW_DISTANCE : vd;
+}
+
+static bool server_local_send_remote_chunk(struct server_local* s,
+										   struct server_remote_client* rc,
+										   enum world_dim dim, w_coord_t x,
+										   w_coord_t z) {
+	struct server_world* w = &s->worlds[WDIM_IDX(dim)];
+	struct server_chunk* sc = dict_server_chunks_get(w->chunks,
+													 S_CHUNK_ID(x, z));
+	if(!sc)
+		return false;
+	size_t sz = CHUNK_SIZE * CHUNK_SIZE * WORLD_HEIGHT;
+	uint8_t* block = malloc(PROTO_CHUNK_MAX_RAW);
+	if(!block)
+		return false;
+	memcpy(block, sc->ids, sz);
+	memcpy(block + sz, sc->metadata, sz / 2);
+	memcpy(block + sz + sz / 2, sc->lighting_sky, sz / 2);
+	memcpy(block + sz * 2, sc->lighting_torch, sz / 2);
+
+	if(!chunk_set_add(&rc->sent, dim, x, z)) {
+		free(block);
+		return false;
+	}
+	/* ownership of block passes to the host */
+	net_host_enqueue(rc->slots[0], &(struct client_rpc) {
+		.type = CRPC_CHUNK,
+		.payload.chunk.x = x * CHUNK_SIZE,
+		.payload.chunk.y = 0,
+		.payload.chunk.z = z * CHUNK_SIZE,
+		.payload.chunk.sx = CHUNK_SIZE,
+		.payload.chunk.sy = WORLD_HEIGHT,
+		.payload.chunk.sz = CHUNK_SIZE,
+		.payload.chunk.ids = block,
+		.payload.chunk.metadata = block + sz,
+		.payload.chunk.lighting_sky = block + sz + sz / 2,
+		.payload.chunk.lighting_torch = block + sz * 2,
+		.payload.chunk.dimension = dim,
+	}, true);
+	return true;
+}
+
+/* is chunk (x, z) of dim wanted by any player of the connection? */
+static bool server_local_remote_wants(struct server_local* s,
+									  const struct server_remote_client* rc,
+									  enum world_dim dim, w_coord_t x,
+									  w_coord_t z, int margin) {
+	for(int k = 0; k < rc->nslots; k++) {
+		struct server_player* p = s->players[rc->slots[k]];
+		if(!p->active || !p->has_pos || p->dimension != dim)
+			continue;
+		int vd = server_local_remote_vd(p) + margin;
+		w_coord_t px = WCOORD_CHUNK_OFFSET(floor(p->x));
+		w_coord_t pz = WCOORD_CHUNK_OFFSET(floor(p->z));
+		if(CHUNK_DIST2(px, x, pz, z) <= vd * vd)
+			return true;
+	}
+	return false;
+}
+
+static void server_local_remote_finish(struct server_local* s, int slot) {
+	struct server_player* p = s->players[slot];
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_PLAYER_POS,
+		.payload.player_pos.position = {p->x, p->y, p->z},
+		.payload.player_pos.rotation = {p->rx, p->ry},
+		.payload.player_pos.dimension = p->dimension,
+		.payload.player_pos.teleport = true,
+	});
+	for(size_t k = 0; k < INVENTORY_SIZE; k++) {
+		if(p->inventory.items[k].id > 0) {
+			svout_rpc_send(&(struct client_rpc) {
+				CRPC_PLAYER_ID(slot)
+				.type = CRPC_INVENTORY_SLOT,
+				.payload.inventory_slot.window = WINDOWC_INVENTORY,
+				.payload.inventory_slot.slot = k,
+				.payload.inventory_slot.item = p->inventory.items[k],
+			});
+		}
+	}
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_GAMEMODE,
+		.payload.gamemode.creative = p->creative,
+	});
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_SPAWN_POINT,
+		.payload.spawn_point.x = p->spawn_x,
+		.payload.spawn_point.z = p->spawn_z,
+	});
+	svout_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(slot)
+		.type = CRPC_WORLD_LOADED,
+	});
+	p->finished_loading = true;
+}
+
+/* Per-connection chunk replication for remote clients (server thread). */
+static void server_local_replicate(struct server_local* s) {
+	for(int i = 0; i < s->remote_count; i++) {
+		struct server_remote_client* rc = s->remote_clients + i;
+
+		/* unload what nobody of this connection needs any more */
+		for(size_t e = 0; e < rc->sent.cap; e++) {
+			if(!chunk_set_used(&rc->sent, e))
+				continue;
+			struct chunk_set_entry ce = rc->sent.slots[e];
+			enum world_dim dim = (enum world_dim)ce.dim;
+			bool loaded = server_world_is_chunk_loaded(
+				&s->worlds[WDIM_IDX(dim)], ce.x, ce.z);
+			if(loaded && server_local_remote_wants(s, rc, dim, ce.x, ce.z, 1))
+				continue;
+			chunk_set_remove(&rc->sent, dim, ce.x, ce.z);
+			net_host_enqueue(rc->slots[0], &(struct client_rpc) {
+				.type = CRPC_UNLOAD_CHUNK,
+				.payload.unload_chunk.x = ce.x,
+				.payload.unload_chunk.z = ce.z,
+				.payload.unload_chunk.dimension = dim,
+			}, true);
+		}
+
+		/* send loaded chunks in range, nearest rings first */
+		int budget = REMOTE_CHUNKS_PER_TICK;
+		for(int k = 0; k < rc->nslots && budget > 0; k++) {
+			int slot = rc->slots[k];
+			struct server_player* p = s->players[slot];
+			if(!p->active || !p->has_pos)
+				continue;
+			enum world_dim dim = p->dimension;
+			struct server_world* w = &s->worlds[WDIM_IDX(dim)];
+			if(!w->initialized)
+				continue;
+			int vd = server_local_remote_vd(p);
+			w_coord_t px = WCOORD_CHUNK_OFFSET(floor(p->x));
+			w_coord_t pz = WCOORD_CHUNK_OFFSET(floor(p->z));
+			for(int r = 0; r <= vd && budget > 0; r++) {
+				for(int dz = -r; dz <= r && budget > 0; dz++) {
+					for(int dx = -r; dx <= r && budget > 0; dx++) {
+						if(abs(dx) != r && abs(dz) != r)
+							continue; /* ring only */
+						if(dx * dx + dz * dz > vd * vd)
+							continue;
+						w_coord_t cx = px + dx, cz = pz + dz;
+						if(chunk_set_has(&rc->sent, dim, cx, cz)
+						   || !server_world_is_chunk_loaded(w, cx, cz))
+							continue;
+						if(server_local_send_remote_chunk(s, rc, dim, cx, cz))
+							budget--;
+					}
+				}
+			}
+
+			/* the spawn area arrived -> let the player in */
+			if(!p->finished_loading) {
+				bool ready = true;
+				for(int dz = -1; dz <= 1 && ready; dz++)
+					for(int dx = -1; dx <= 1 && ready; dx++)
+						ready = chunk_set_has(&rc->sent, dim, px + dx, pz + dz);
+				if(ready)
+					server_local_remote_finish(s, slot);
+			}
+		}
+	}
+}
+
 static void server_local_process(struct server_rpc* call, void* user) {
 	assert(call && user);
 
 	struct server_local* s = user;
 #ifdef SPLITSCREEN
+	if(call->type == SRPC_PLAYER_JOIN) {
+		server_local_player_join(s, call->player_id,
+								 call->payload.player_join.conn_id);
+		return;
+	}
+	if(call->type == SRPC_PLAYER_LEAVE) {
+		server_local_player_leave(s, call->player_id);
+		return;
+	}
 	uint8_t pid = call->player_id;
 	if(pid >= s->players_cap)
-		pid = 0;
+		return;
+	/* late RPCs of a remote player that already left */
+	if(pid >= SVOUT_LOCAL_SLOTS && !s->players[pid]->active)
+		return;
 	struct server_player* player = s->players[pid];
 	s->active_player_id = pid;
 #else
@@ -1803,7 +2118,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 	switch(call->type) {
 		case SRPC_TOGGLE_PAUSE:
 			s->paused = !s->paused;
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				.type = CRPC_TIME_SET,
 				.payload.time_set = s->world_time,
 			});
@@ -1831,7 +2146,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			if(player->y <= WORLD_FALL_BOUNDARY_Y) {
 				player->y = WORLD_FALL_BOUNDARY_Y;
 				player->vel_y = 0.0F;
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_PLAYER_POS,
 					.payload.player_pos.position = {player->x, player->y, player->z},
@@ -1855,7 +2170,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				player->active_inventory, call->payload.window_click.slot,
 				call->payload.window_click.right_click, changes);
 
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				CRPC_PLAYER_ID(pid)
 				.type = CRPC_WINDOW_TRANSACTION,
 				.payload.window_transaction.accepted = accept,
@@ -1884,7 +2199,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			if(player->has_pos) {
 				if(call->payload.set_gamemode.toggle)
 					player->creative = !player->creative;
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_GAMEMODE,
 					.payload.gamemode.creative = player->creative,
@@ -1903,7 +2218,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					.count = blocks[id]->block_item.max_stack,
 				};
 				inventory_set_slot(&player->inventory, slot, stack);
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_INVENTORY_SLOT,
 					.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -1922,7 +2237,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					picked.count = items[id]->max_stack;
 				}
 				inventory_set_picked_item(&player->inventory, picked);
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_INVENTORY_SLOT,
 					.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -1941,7 +2256,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				   || !items[picked.id]->renderItem)
 					picked = (struct item_data) {0};
 				inventory_set_picked_item(&player->inventory, picked);
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_INVENTORY_SLOT,
 					.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -1954,7 +2269,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		case SRPC_CREATIVE_SAVED_REQUEST: {
 			if(player->has_pos && player->creative) {
 				for(uint8_t k = 0; k < CREATIVE_INVENTORY_SIZE; k++)
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(pid)
 						.type = CRPC_CREATIVE_SAVED_SLOT,
 						.payload.creative_saved_slot.slot = k,
@@ -1985,7 +2300,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					for(size_t k = 0; k < INVENTORY_SIZE_HOTBAR; k++) {
 						s->creative_saved_items[base + k]
 							= player->inventory.items[INVENTORY_SLOT_HOTBAR + k];
-						clin_rpc_send(&(struct client_rpc) {
+						svout_rpc_send(&(struct client_rpc) {
 							CRPC_PLAYER_ID(pid)
 							.type = CRPC_CREATIVE_SAVED_SLOT,
 							.payload.creative_saved_slot.slot = base + k,
@@ -1999,7 +2314,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					for(size_t k = 0; k < INVENTORY_SIZE_HOTBAR; k++) {
 						struct item_data item = s->creative_saved_items[base + k];
 						player->inventory.items[INVENTORY_SLOT_HOTBAR + k] = item;
-						clin_rpc_send(&(struct client_rpc) {
+						svout_rpc_send(&(struct client_rpc) {
 							CRPC_PLAYER_ID(pid)
 							.type = CRPC_INVENTORY_SLOT,
 							.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -2101,7 +2416,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			break;
 		case SRPC_PLAYER_ANIMATION:
 			if(player->has_pos) {
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					.type = CRPC_PLAYER_ANIMATION,
 					.payload.player_animation.player_id = pid,
 					.payload.player_animation.digging
@@ -2260,7 +2575,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 							inventory_consume(&player->inventory,
 											  slot + INVENTORY_SLOT_HOTBAR);
 
-						clin_rpc_send(&(struct client_rpc) {
+						svout_rpc_send(&(struct client_rpc) {
 							CRPC_PLAYER_ID(pid)
 							.type = CRPC_INVENTORY_SLOT,
 							.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -2272,7 +2587,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 						});
 					} else {
 						/* Reconcile a client that may have predicted this placement. */
-						clin_rpc_send(&(struct client_rpc) {
+						svout_rpc_send(&(struct client_rpc) {
 							CRPC_PLAYER_ID(pid)
 							.type = CRPC_SET_BLOCK,
 							.payload.set_block.x = where.x,
@@ -2283,7 +2598,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 						});
 
 						size_t slot = inventory_get_hotbar(&player->inventory);
-						clin_rpc_send(&(struct client_rpc) {
+						svout_rpc_send(&(struct client_rpc) {
 							CRPC_PLAYER_ID(pid)
 							.type = CRPC_INVENTORY_SLOT,
 							.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -2317,7 +2632,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				if(!player->creative)
 					player->inventory.items[record->slot + INVENTORY_SLOT_HOTBAR]
 						= record->item_before;
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					CRPC_PLAYER_ID(pid)
 					.type = CRPC_INVENTORY_SLOT,
 					.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -2345,7 +2660,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				break;
 
 			// save chunks here, then destroy all
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				.type = CRPC_WORLD_RESET,
 				.payload.world_reset.dimension = player->dimension,
 				.payload.world_reset.local_entity = 0,
@@ -2399,7 +2714,10 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			for(int i = 0; i < s->players_cap; i++) {
 				s->players[i]->has_pos = false;
 				s->players[i]->finished_loading = false;
+				if(i >= SVOUT_LOCAL_SLOTS)
+					s->players[i]->active = false;
 			}
+			server_local_remote_clear(s);
 #else
 			player->has_pos = false;
 			player->finished_loading = false;
@@ -2553,7 +2871,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		        struct entity** ep = dict_entity_get(s->entities, existing_id);
 		        if(ep) free(*ep);
 		        dict_entity_erase(s->entities, existing_id);
-		        clin_rpc_send(&(struct client_rpc) {
+		        svout_rpc_send(&(struct client_rpc) {
 		          .type = CRPC_ENTITY_DESTROY,
 		          .payload.entity_destroy.entity_id = existing_id,
 		        });
@@ -2616,8 +2934,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			if(pid == 0) {
 				int n = call->payload.client_settings.num_local_players;
 				if(n < 1) n = 1;
-				server_local_ensure_players(s, n);
-				s->num_players = n;
+				server_local_set_local_players(s, n);
 				s->debug_no_damage = call->payload.client_settings.no_damage;
 			}
 #else
@@ -2625,6 +2942,10 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			s->debug_no_damage = call->payload.client_settings.no_damage;
 #endif
 		} break;
+		/* handled before the switch */
+		case SRPC_PLAYER_JOIN:
+		case SRPC_PLAYER_LEAVE:
+			break;
 		case SRPC_SERVER_CONFIG:
 			/* TODO(network): accept only from the in-process host */
 			if(call->payload.server_config.chunk_build_per_tick > 0)
@@ -2636,9 +2957,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			break;
 		case SRPC_LOAD_WORLD:
 			if(call->payload.load_world.num_players > 0) {
-				int n = call->payload.load_world.num_players;
-				server_local_ensure_players(s, n);
-				s->num_players = n;
+				server_local_set_local_players(
+					s, call->payload.load_world.num_players);
 			}
 			#ifdef SPLITSCREEN
 			{
@@ -2781,7 +3101,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 
 				dict_entity_reset(s->entities);
 
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					.type = CRPC_WORLD_RESET,
 					.payload.world_reset.dimension = dim,
 					.payload.world_reset.local_entity = 0,
@@ -2792,7 +3112,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 #ifdef SPLITSCREEN
 				for(int i = 0; i < s->num_players; i++) {
 					struct server_player* sp = s->players[i];
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_PLAYER_POS,
 						.payload.player_pos.position
@@ -2802,7 +3122,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				});
 			}
 #else
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					.type = CRPC_PLAYER_POS,
 					.payload.player_pos.position
 						= {player->x, player->y, player->z},
@@ -2811,19 +3131,19 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				});
 #endif
 
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					.type = CRPC_TIME_SET,
 					.payload.time_set = s->world_time,
 				});
 
 #ifdef SPLITSCREEN
 				for(int i = 0; i < s->num_players; i++) {
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_PLAYER_SET_HEALTH,
 						.payload.player_set_health.health = s->players[i]->health
 					});
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_PLAYER_SET_FOOD,
 						.payload.player_set_food.food = s->players[i]->food,
@@ -2831,11 +3151,11 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					});
 				}
 #else
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					.type = CRPC_PLAYER_SET_HEALTH,
 					.payload.player_set_health.health = player->health
 				});
-				clin_rpc_send(&(struct client_rpc) {
+				svout_rpc_send(&(struct client_rpc) {
 					.type = CRPC_PLAYER_SET_FOOD,
 					.payload.player_set_food.food = player->food,
 					.payload.player_set_food.saturation = player->saturation
@@ -2939,7 +3259,7 @@ static void server_local_update(struct server_local* s) {
 		entity_server_step_sound(e, s);
 
 		if(remove) {
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				.type = CRPC_ENTITY_DESTROY,
 				.payload.entity_destroy.entity_id = key,
 			});
@@ -2952,7 +3272,7 @@ static void server_local_update(struct server_local* s) {
 		} else if(e->delay_destroy < 0) {
 			// TODO: find a more optimized way of moving entities on both client and server
 			/*
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				.type = CRPC_ENTITY_MOVE,
 				.payload.entity_move.entity_id = key,
 				.payload.entity_move.pos
@@ -2977,13 +3297,30 @@ static void server_local_update(struct server_local* s) {
 		float player_z = (float)s->player.z;
 #endif
 #ifdef SPLITSCREEN
-	bool p1_active = false;
-	w_coord_t px1 = px;
-	w_coord_t pz1 = pz;
-	if(s->players[1]->has_pos && s->num_players > 1) {
-		px1 = WCOORD_CHUNK_OFFSET(floor(s->players[1]->x));
-		pz1 = WCOORD_CHUNK_OFFSET(floor(s->players[1]->z));
-		p1_active = true;
+	/* Overworld chunk centres: player 0 (as before) plus every other active
+	 * player in the overworld, local or remote. */
+	static w_coord_t* ctr_x = NULL;
+	static w_coord_t* ctr_z = NULL;
+	static int ctr_cap = 0;
+	if(ctr_cap < s->players_cap) {
+		w_coord_t* nx = realloc(ctr_x, sizeof(*nx) * (size_t)s->players_cap);
+		w_coord_t* nz = realloc(ctr_z, sizeof(*nz) * (size_t)s->players_cap);
+		assert(nx && nz);
+		ctr_x = nx;
+		ctr_z = nz;
+		ctr_cap = s->players_cap;
+	}
+	int ctr_count = 1;
+	ctr_x[0] = px;
+	ctr_z[0] = pz;
+	for(int i = 1; i < s->players_cap; i++) {
+		struct server_player* cp = s->players[i];
+		if(!cp->active || !cp->has_pos
+		   || cp->dimension != WORLD_DIM_OVERWORLD)
+			continue;
+		ctr_x[ctr_count] = WCOORD_CHUNK_OFFSET(floor(cp->x));
+		ctr_z[ctr_count] = WCOORD_CHUNK_OFFSET(floor(cp->z));
+		ctr_count++;
 	}
 #endif
 
@@ -2997,7 +3334,7 @@ static void server_local_update(struct server_local* s) {
 	 * z.B. der Overworld-Gras-Tick in die Nether-Welt. */
 	{
 		uint8_t _saved_pid = s->active_player_id;
-		int _pc = s->num_players;
+		int _pc = s->players_cap;
 
 		/* Overworld nur ticken wenn ein Spieler dort ist.
 		 * Ohne diese Prüfung würde AWORLD(s) auf die Nether-Welt zeigen
@@ -3007,7 +3344,8 @@ static void server_local_update(struct server_local* s) {
 		{
 			bool _ow_tick_player = false;
 			for(int _i = 0; _i < _pc; _i++) {
-				if(s->players[_i]->dimension == WORLD_DIM_OVERWORLD) {
+				if(s->players[_i]->active
+				   && s->players[_i]->dimension == WORLD_DIM_OVERWORLD) {
 					s->active_player_id = (uint8_t)_i;
 					_ow_tick_player = true;
 					break;
@@ -3025,7 +3363,8 @@ static void server_local_update(struct server_local* s) {
 		if(s->worlds[1].initialized) {
 			bool _nether_has_player = false;
 			for(int _i = 0; _i < _pc; _i++) {
-				if(s->players[_i]->dimension == WORLD_DIM_NETHER) {
+				if(s->players[_i]->active
+				   && s->players[_i]->dimension == WORLD_DIM_NETHER) {
 					s->active_player_id = (uint8_t)_i;
 					_nether_has_player = true;
 					break;
@@ -3195,11 +3534,8 @@ static void server_local_update(struct server_local* s) {
 
 		/* Pro Spieler: geladene und fehlende Chunks im Sichtbereich */
 		#if CHUNK_MESHER_DEBUG && defined(PLATFORM_PC)
-		w_coord_t ppos[2][2] = { {px, pz}, {px1, pz1} };
-		bool pactive[2] = { true, p1_active };
-		for(int pi = 0; pi < 2; pi++) {
-			if(!pactive[pi]) continue;
-			w_coord_t ppx = ppos[pi][0], ppz = ppos[pi][1];
+		for(int pi = 0; pi < ctr_count; pi++) {
+			w_coord_t ppx = ctr_x[pi], ppz = ctr_z[pi];
 			int loaded = 0, missing = 0;
 			for(w_coord_t cz = ppz - vd; cz <= ppz + vd; cz++) {
 				for(w_coord_t cx = ppx - vd; cx <= ppx + vd; cx++) {
@@ -3224,9 +3560,9 @@ static void server_local_update(struct server_local* s) {
 #ifdef SPLITSCREEN
 	{
 		bool _ow_has_player = false;
-		int _pc2 = s->num_players;
+		int _pc2 = s->players_cap;
 		for(int _i = 0; _i < _pc2; _i++) {
-			if(s->players[_i]->has_pos
+			if(s->players[_i]->active && s->players[_i]->has_pos
 			   && s->players[_i]->dimension == WORLD_DIM_OVERWORLD) {
 				_ow_has_player = true;
 				break;
@@ -3244,8 +3580,7 @@ static void server_local_update(struct server_local* s) {
 #ifdef SPLITSCREEN
 	{
 		size_t max_allowed = (size_t)(2 * vd + 1) * (size_t)(2 * vd + 1);
-		if(p1_active)
-			max_allowed *= 2;
+		max_allowed *= (size_t)ctr_count;
 		/* Harte (adaptive) Speichergrenze: nie mehr als g_chunk_cap Chunks
 		 * gleichzeitig, egal was vd sagt. Deckelt den RAM zuverlässig. */
 		if(max_allowed > (size_t)g_chunk_cap)
@@ -3283,8 +3618,8 @@ static void server_local_update(struct server_local* s) {
 			w_coord_t ucx = S_CHUNK_X(id);
 			w_coord_t ucz = S_CHUNK_Z(id);
 			w_coord_t d = CHUNK_DIST2(px, ucx, pz, ucz);
-			if(p1_active) {
-				w_coord_t d1 = CHUNK_DIST2(px1, ucx, pz1, ucz);
+			for(int ci = 1; ci < ctr_count; ci++) {
+				w_coord_t d1 = CHUNK_DIST2(ctr_x[ci], ucx, ctr_z[ci], ucz);
 				if(d1 < d) d = d1;
 			}
 			if(d > vd * vd) {
@@ -3320,7 +3655,7 @@ static void server_local_update(struct server_local* s) {
 				CDBG("[EVICT]   -> chunk (%d,%d)\n",
 					 (int)evict_x[i], (int)evict_z[i]);
 			server_world_save_chunk(&s->worlds[0], true, evict_x[i], evict_z[i]);
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				.type = CRPC_UNLOAD_CHUNK,
 				.payload.unload_chunk.x = evict_x[i],
 				.payload.unload_chunk.z = evict_z[i],
@@ -3334,7 +3669,7 @@ unload_done: ;
 		CDBG("[EVICT] chunk (%d,%d) loaded=%zu vd=%d\n",
 			 (int)cx, (int)cz, loaded_chunks, g_effective_view_distance);
 		server_world_save_chunk(&s->worlds[0], true, cx, cz);
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_UNLOAD_CHUNK,
 			.payload.unload_chunk.x = cx,
 			.payload.unload_chunk.z = cz,
@@ -3462,17 +3797,14 @@ unload_done: ;
 		} else if(!c_found) {
 		int pass_count = 1;
 #ifdef SPLITSCREEN
-		if(p1_active)
-			pass_count = 2;
+		pass_count = ctr_count;
 #endif
 		for(int pass = 0; pass < pass_count; pass++) {
 			w_coord_t center_x = px;
 			w_coord_t center_z = pz;
 #ifdef SPLITSCREEN
-			if(pass == 1) {
-				center_x = px1;
-				center_z = pz1;
-			}
+			center_x = ctr_x[pass];
+			center_z = ctr_z[pass];
 #endif
 			for(w_coord_t z = center_z - vd; z <= center_z + vd; z++) {
 				for(w_coord_t x = center_x - vd; x <= center_x + vd; x++) {
@@ -3540,7 +3872,7 @@ unload_done: ;
 			memcpy(lighting_sky, sc->lighting_sky, sz / 2);
 			memcpy(lighting_torch, sc->lighting_torch, sz / 2);
 
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				.type = CRPC_CHUNK,
 				.payload.chunk.x = cand_x * CHUNK_SIZE,
 				.payload.chunk.y = 0,
@@ -3677,7 +4009,7 @@ unload_done: ;
 
 #ifdef SPLITSCREEN
 	if(load_done && !finished_loading) {
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_TIME_SET,
 			.payload.time_set = s->world_time,
 		});
@@ -3706,7 +4038,7 @@ unload_done: ;
 				}
 			}
 
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				CRPC_PLAYER_ID(i)
 				.type = CRPC_PLAYER_POS,
 				.payload.player_pos.position = {player->x, player->y, player->z},
@@ -3725,7 +4057,7 @@ unload_done: ;
 
 			for(size_t k = 0; k < INVENTORY_SIZE; k++) {
 				if(player->inventory.items[k].id > 0) {
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						CRPC_PLAYER_ID(i)
 						.type = CRPC_INVENTORY_SLOT,
 						.payload.inventory_slot.window = WINDOWC_INVENTORY,
@@ -3742,17 +4074,17 @@ unload_done: ;
 		s->find_spawn = false;
 
 		/* spawn area is loaded and the hotbars were sent -> start the game */
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(0)
 			.type = CRPC_GAMEMODE,
 			.payload.gamemode.creative = s->players[0]->creative,
 		});
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_SPAWN_POINT,
 			.payload.spawn_point.x = s->players[0]->spawn_x,
 			.payload.spawn_point.z = s->players[0]->spawn_z,
 		});
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_WORLD_LOADED,
 		});
 	}
@@ -3784,15 +4116,15 @@ unload_done: ;
 			pos.payload.player_pos.position[2] = s->player.z;
 			pos.payload.player_pos.rotation[0] = s->player.rx;
 			pos.payload.player_pos.rotation[1] = s->player.ry;
-			clin_rpc_send(&pos);
+			svout_rpc_send(&pos);
 		} else if(level_archive_read_player(&s->level,
 										   pos.payload.player_pos.position,
 										   pos.payload.player_pos.rotation, NULL,
 										   NULL)) {
-			clin_rpc_send(&pos);
+			svout_rpc_send(&pos);
 		}
 
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_TIME_SET,
 			.payload.time_set = s->world_time,
 		});
@@ -3804,7 +4136,7 @@ unload_done: ;
 		if(level_archive_read_inventory(&s->level, &s->player.inventory)) {
 			for(size_t k = 0; k < INVENTORY_SIZE; k++) {
 				if(s->player.inventory.items[k].id > 0) {
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						.type = CRPC_INVENTORY_SLOT,
 						.payload.inventory_slot.window = WINDOWC_INVENTORY,
 						.payload.inventory_slot.slot = k,
@@ -3818,12 +4150,12 @@ unload_done: ;
 		s->player.finished_loading = true;
 
 		/* spawn area is loaded and the hotbar was sent -> start the game */
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_SPAWN_POINT,
 			.payload.spawn_point.x = s->player.spawn_x,
 			.payload.spawn_point.z = s->player.spawn_z,
 		});
-		clin_rpc_send(&(struct client_rpc) {
+		svout_rpc_send(&(struct client_rpc) {
 			.type = CRPC_WORLD_LOADED,
 		});
 	}
@@ -4063,9 +4395,9 @@ unload_done: ;
 	 * (könnte in Nachbar-Chunks kurz vorher generiert worden sein). */
 #ifdef SPLITSCREEN
 	if(s->world_initialized) {
-		for(int _pi = 0; _pi < s->num_players; _pi++) {
+		for(int _pi = 0; _pi < s->players_cap; _pi++) {
 			struct server_player* _pp = s->players[_pi];
-			if(!_pp->portal_pending_active) continue;
+			if(!_pp->active || !_pp->portal_pending_active) continue;
 			struct server_world* _pw = &s->worlds[WDIM_IDX(_pp->dimension)];
 
 			/* Mindest-Anzeigedauer des Ladescreens (~1s bei 20 TPS), damit er
@@ -4199,7 +4531,7 @@ unload_done: ;
 			 * teleport=true damit Client Dimension wechselt und Ladescreen
 			 * (portal_loading) beendet. */
 			portal_pending_send_pos:
-			clin_rpc_send(&(struct client_rpc) {
+			svout_rpc_send(&(struct client_rpc) {
 				CRPC_PLAYER_ID(_pi)
 				.type = CRPC_PLAYER_POS,
 				.payload.player_pos.position = {_pp->x, _pp->y, _pp->z},
@@ -4218,9 +4550,10 @@ unload_done: ;
 
 	/* Nether-Chunk-Loading: einfache Schleife für Spieler im Nether */
 	if(s->world_initialized && s->worlds[1].initialized) {
-		for(int _pi = 0; _pi < s->num_players; _pi++) {
+		for(int _pi = 0; _pi < s->players_cap; _pi++) {
 			struct server_player* _np = s->players[_pi];
-			if(!_np->has_pos || _np->dimension != WORLD_DIM_NETHER) continue;
+			if(!_np->active || !_np->has_pos
+			   || _np->dimension != WORLD_DIM_NETHER) continue;
 			w_coord_t ncx = WCOORD_CHUNK_OFFSET(floor(_np->x));
 			w_coord_t ncz = WCOORD_CHUNK_OFFSET(floor(_np->z));
 			int nvd = g_effective_view_distance;
@@ -4261,7 +4594,7 @@ unload_done: ;
 						memcpy(nb+nsz,        nsc->metadata,      nsz/2);
 						memcpy(nb+nsz+nsz/2,  nsc->lighting_sky,  nsz/2);
 						memcpy(nb+nsz+nsz,    nsc->lighting_torch, nsz/2);
-						clin_rpc_send(&(struct client_rpc) {
+						svout_rpc_send(&(struct client_rpc) {
 							.type = CRPC_CHUNK,
 							.payload.chunk.x = best_x * CHUNK_SIZE,
 							.payload.chunk.y = 0,
@@ -4298,7 +4631,7 @@ unload_done: ;
 				for(int _ei = 0; _ei < nevict_count; _ei++) {
 					server_world_save_chunk(&s->worlds[1], true,
 					                        nevict_x[_ei], nevict_z[_ei]);
-					clin_rpc_send(&(struct client_rpc) {
+					svout_rpc_send(&(struct client_rpc) {
 						.type = CRPC_UNLOAD_CHUNK,
 						.payload.unload_chunk.x = nevict_x[_ei],
 						.payload.unload_chunk.z = nevict_z[_ei],
@@ -4332,6 +4665,8 @@ static void* server_local_thread(void* user) {
 		}
 
 		server_local_update(s);
+		if(s->world_initialized && s->remote_count > 0)
+			server_local_replicate(s);
 
 		/* pure work time of one tick (world tick + fluids + chunk gen). If this
 		 * exceeds 50ms the 20 TPS target can't be met -> water/mobs slow down. */
@@ -4390,6 +4725,17 @@ static void server_player_init(struct server_local* s, struct server_player* p) 
 	p->portal_ticks_sent = 0;
 }
 
+void server_local_set_local_players(struct server_local* s, int n) {
+	if(n < 1)
+		n = 1;
+	if(n > SERVER_INITIAL_PLAYER_SLOTS)
+		n = SERVER_INITIAL_PLAYER_SLOTS;
+	server_local_ensure_players(s, SERVER_INITIAL_PLAYER_SLOTS);
+	s->num_players = n;
+	for(int i = 0; i < SERVER_INITIAL_PLAYER_SLOTS; i++)
+		s->players[i]->active = i < n;
+}
+
 void server_local_ensure_players(struct server_local* s, int n) {
 	assert(s);
 	if(n <= s->players_cap)
@@ -4416,6 +4762,9 @@ void server_local_create(struct server_local* s) {
 	s->world_time = 0;
 	s->active_player_id = 0;
 	s->num_players = 1;
+	s->remote_clients = NULL;
+	s->remote_count = 0;
+	s->remote_cap = 0;
 	s->debug_no_damage = false;
 	s->chunk_build_per_tick = 1000;
 	s->chunk_build_budget_ms = 40;
@@ -4458,6 +4807,7 @@ void server_local_create(struct server_local* s) {
 	s->players = NULL;
 	s->players_cap = 0;
 	server_local_ensure_players(s, SERVER_INITIAL_PLAYER_SLOTS);
+	server_local_set_local_players(s, 1);
 #endif
 
 	struct thread t;

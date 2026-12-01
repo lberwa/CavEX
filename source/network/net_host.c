@@ -1,0 +1,502 @@
+/*
+	Copyright (c) 2026 lberwa
+
+	This file is part of CavEX.
+
+	CavEX is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	CavEX is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../platform/thread.h"
+#include "../platform/time.h"
+#include "net_conn.h"
+#include "net_host.h"
+#include "net_lan.h"
+#include "net_socket.h"
+#include "protocol.h"
+#include "server_interface.h"
+#include "server_out.h"
+
+#define HOST_OUT_QUEUE 8192
+/* server_rpc.player_id is 8 bit for now */
+#define HOST_MAX_SLOT 255
+#define HOST_HANDSHAKE_TIMEOUT_MS 10000u
+#define HOST_ANNOUNCE_MS 1000u
+#define HOST_PENDING 512
+
+struct host_msg {
+	uint16_t target;
+	struct client_rpc call;
+};
+
+enum conn_state {
+	CONN_HANDSHAKE,
+	CONN_PLAYING,
+};
+
+struct host_conn {
+	struct net_conn c;
+	uint32_t id;
+	enum conn_state state;
+	int nslots;
+	uint16_t slots[PROTO_MAX_LOCAL_PLAYERS];
+	char peer[32];
+	uint32_t accepted_ms;
+	bool close_after_flush;
+};
+
+/* shared with the server / main thread */
+static struct thread host_thread;
+static struct thread_channel out_q;
+static bool out_q_ready = false;
+static volatile bool host_run = false;
+static volatile bool host_active = false;
+static volatile int remote_players = 0;
+static volatile int playing_conns = 0;
+
+/* network thread only */
+static int listen_fd = NSOCK_INVALID;
+static int lan_fd = NSOCK_INVALID;
+static uint16_t host_port;
+static char host_world[48];
+static struct host_conn** conns = NULL;
+static int conn_count = 0;
+static int conn_cap = 0;
+static bool slot_used[HOST_MAX_SLOT + 1];
+static uint32_t next_conn_id = 1;
+static struct server_rpc pending[HOST_PENDING];
+static int pending_head = 0;
+static int pending_count = 0;
+static ptime_t host_t0;
+
+static uint32_t host_now(void) {
+	return (uint32_t)time_diff_ms(host_t0, time_get());
+}
+
+static void free_msg(struct host_msg* m) {
+	if(m->call.type == CRPC_CHUNK)
+		free(m->call.payload.chunk.ids);
+	free(m);
+}
+
+/* ------------------------------------------------ server inbox (JOIN/LEAVE) */
+
+static void pending_push(const struct server_rpc* call) {
+	if(pending_count >= HOST_PENDING)
+		return; /* cannot happen with sane slot counts */
+	pending[(pending_head + pending_count) % HOST_PENDING] = *call;
+	pending_count++;
+}
+
+static void pending_flush(void) {
+	while(pending_count > 0) {
+		if(!svin_local_try_send(&pending[pending_head]))
+			return;
+		pending_head = (pending_head + 1) % HOST_PENDING;
+		pending_count--;
+	}
+}
+
+/* ------------------------------------------------------------ connections */
+
+static void conn_drop(int index) {
+	struct host_conn* hc = conns[index];
+	for(int i = 0; i < hc->nslots; i++) {
+		slot_used[hc->slots[i]] = false;
+		pending_push(&(struct server_rpc) {
+			.type = SRPC_PLAYER_LEAVE,
+			.player_id = (uint8_t)hc->slots[i],
+		});
+	}
+	if(hc->state == CONN_PLAYING) {
+		remote_players -= hc->nslots;
+		playing_conns--;
+	}
+	printf("[net_host] %s disconnected\n", hc->peer);
+	net_conn_close(&hc->c);
+	free(hc);
+	conns[index] = conns[--conn_count];
+}
+
+static void conn_accept(int fd, const char* peer) {
+	if(conn_count >= conn_cap) {
+		int cap = conn_cap ? conn_cap * 2 : 8;
+		struct host_conn** n = realloc(conns, sizeof(*n) * (size_t)cap);
+		if(!n) {
+			nsock_close(fd);
+			return;
+		}
+		conns = n;
+		conn_cap = cap;
+	}
+	struct host_conn* hc = calloc(1, sizeof(*hc));
+	if(!hc) {
+		nsock_close(fd);
+		return;
+	}
+	net_conn_init(&hc->c, fd, host_now());
+	hc->id = next_conn_id++;
+	hc->state = CONN_HANDSHAKE;
+	hc->accepted_ms = host_now();
+	snprintf(hc->peer, sizeof(hc->peer), "%s", peer);
+	conns[conn_count++] = hc;
+	printf("[net_host] connection from %s\n", peer);
+}
+
+static void conn_reject(struct host_conn* hc, enum proto_reject_reason reason,
+						const char* msg) {
+	struct proto_reject j = {.reason = (uint8_t)reason};
+	strncpy(j.message, msg, sizeof(j.message) - 1);
+	size_t f = net_conn_begin(&hc->c, PMSG_REJECT);
+	proto_write_reject(&hc->c.out, &j);
+	net_conn_end(&hc->c, f);
+	hc->close_after_flush = true;
+}
+
+static int slot_alloc(void) {
+	for(int s = SVOUT_LOCAL_SLOTS; s <= HOST_MAX_SLOT; s++) {
+		if(!slot_used[s]) {
+			slot_used[s] = true;
+			return s;
+		}
+	}
+	return -1;
+}
+
+static void conn_hello(struct host_conn* hc, struct wire_reader* r) {
+	struct proto_hello h;
+	if(!proto_read_hello(r, &h)) {
+		conn_reject(hc, PREJECT_BAD_HELLO, "Invalid handshake");
+		return;
+	}
+	if(h.version != PROTO_VERSION) {
+		conn_reject(hc, PREJECT_VERSION, "Different game version");
+		return;
+	}
+
+	struct proto_welcome w = {.num_local = h.num_local};
+	for(int i = 0; i < h.num_local; i++) {
+		int slot = slot_alloc();
+		if(slot < 0) {
+			for(int k = 0; k < i; k++)
+				slot_used[w.net_ids[k]] = false;
+			conn_reject(hc, PREJECT_FULL, "Server is full");
+			return;
+		}
+		w.net_ids[i] = (uint16_t)slot;
+	}
+
+	size_t f = net_conn_begin(&hc->c, PMSG_WELCOME);
+	proto_write_welcome(&hc->c.out, &w);
+	net_conn_end(&hc->c, f);
+
+	hc->nslots = h.num_local;
+	for(int i = 0; i < h.num_local; i++) {
+		hc->slots[i] = w.net_ids[i];
+		struct server_rpc join = {
+			.type = SRPC_PLAYER_JOIN,
+			.player_id = (uint8_t)w.net_ids[i],
+			.payload.player_join.conn_id = hc->id,
+		};
+		strncpy(join.payload.player_join.name, h.names[i],
+				sizeof(join.payload.player_join.name) - 1);
+		pending_push(&join);
+	}
+	hc->state = CONN_PLAYING;
+	remote_players += hc->nslots;
+	playing_conns++;
+	printf("[net_host] %s joined with %d player(s)\n", hc->peer, hc->nslots);
+}
+
+static bool conn_owns(const struct host_conn* hc, uint16_t slot) {
+	for(int i = 0; i < hc->nslots; i++)
+		if(hc->slots[i] == slot)
+			return true;
+	return false;
+}
+
+/* RPCs a remote client must never trigger on the host */
+static bool rpc_allowed(enum server_rpc_type type) {
+	switch(type) {
+		case SRPC_LOAD_WORLD:
+		case SRPC_UNLOAD_WORLD:
+		case SRPC_TOGGLE_PAUSE:
+		case SRPC_SERVER_CONFIG:
+		case SRPC_SET_GAMEMODE:
+		case SRPC_PLAYER_JOIN:
+		case SRPC_PLAYER_LEAVE:
+			return false;
+		default:
+			return true;
+	}
+}
+
+/* returns false if the connection must be dropped */
+static bool conn_frames(struct host_conn* hc) {
+	uint8_t type;
+	struct wire_reader r;
+	int res;
+	while((res = net_conn_peek(&hc->c, &type, &r)) == 1) {
+		switch(type) {
+			case PMSG_HELLO:
+				if(hc->state == CONN_HANDSHAKE)
+					conn_hello(hc, &r);
+				break;
+			case PMSG_SERVER_RPC: {
+				if(hc->state != CONN_PLAYING)
+					break;
+				/* JOIN must reach the server before the player's own RPCs */
+				if(pending_count > 0)
+					return true;
+				struct server_rpc call;
+				uint16_t net_id;
+				if(proto_read_server_rpc(&r, &call, &net_id) != PROTO_OK)
+					return false;
+				bool ok = rpc_allowed(call.type) && conn_owns(hc, net_id);
+				if(call.type == SRPC_LOAD_WORLD)
+					string_clear(call.payload.load_world.name);
+				if(!ok)
+					break;
+				call.player_id = (uint8_t)net_id;
+				if(!svin_local_try_send(&call))
+					return true; /* inbox full: keep the frame, retry */
+			} break;
+			case PMSG_PING: {
+				uint32_t t = wire_get_u32(&r);
+				size_t f = net_conn_begin(&hc->c, PMSG_PONG);
+				wire_u32(&hc->c.out, t);
+				net_conn_end(&hc->c, f);
+			} break;
+			case PMSG_BYE:
+				net_conn_pop(&hc->c);
+				return false;
+			default:
+				break;
+		}
+		net_conn_pop(&hc->c);
+	}
+	return res >= 0;
+}
+
+/* ---------------------------------------------------------- server output */
+
+static struct host_conn* conn_by_slot(uint16_t slot) {
+	for(int i = 0; i < conn_count; i++)
+		if(conns[i]->state == CONN_PLAYING && conn_owns(conns[i], slot))
+			return conns[i];
+	return NULL;
+}
+
+static void dispatch_out(void) {
+	static struct wire_buf frame;
+	void* p;
+	for(int k = 0; k < 4096 && tchannel_receive(&out_q, &p, false); k++) {
+		struct host_msg* m = p;
+		wire_reset(&frame);
+		size_t f = proto_frame_begin(&frame, PMSG_CLIENT_RPC);
+		uint16_t net_id = m->target;
+		bool ok = proto_write_client_rpc(&frame, &m->call, net_id);
+		proto_frame_end(&frame, f);
+
+		if(ok) {
+			if(m->target == SVOUT_BROADCAST) {
+				for(int i = 0; i < conn_count; i++)
+					if(conns[i]->state == CONN_PLAYING)
+						wire_bytes(&conns[i]->c.out, frame.data, frame.len);
+			} else {
+				struct host_conn* hc = conn_by_slot(m->target);
+				if(hc)
+					wire_bytes(&hc->c.out, frame.data, frame.len);
+			}
+		}
+		free_msg(m);
+	}
+}
+
+/* ---------------------------------------------------------------- thread */
+
+static void* host_thread_main(void* arg) {
+	(void)arg;
+	uint32_t last_announce = 0;
+	int* fds = NULL;
+	bool* ww = NULL;
+	int fds_cap = 0;
+
+	while(host_run) {
+		uint32_t now = host_now();
+
+		char peer[32];
+		int fd;
+		while((fd = nsock_accept(listen_fd, peer, sizeof(peer))) >= 0)
+			conn_accept(fd, peer);
+
+		pending_flush();
+
+		for(int i = 0; i < conn_count; i++) {
+			struct host_conn* hc = conns[i];
+			bool alive = net_conn_pump(&hc->c, now);
+			if(alive && hc->close_after_flush && !net_conn_want_write(&hc->c))
+				alive = false;
+			if(alive && !hc->close_after_flush)
+				alive = conn_frames(hc);
+			if(alive && hc->state == CONN_HANDSHAKE
+			   && now - hc->accepted_ms > HOST_HANDSHAKE_TIMEOUT_MS)
+				alive = false;
+			if(!alive)
+				conn_drop(i--);
+		}
+
+		dispatch_out();
+
+		if(now - last_announce >= HOST_ANNOUNCE_MS) {
+			net_lan_announce(lan_fd, host_port, (uint16_t)remote_players,
+							 host_world);
+			last_announce = now;
+		}
+
+		int n = conn_count + 1;
+		if(n > fds_cap) {
+			int* nf = realloc(fds, sizeof(*nf) * (size_t)n);
+			bool* nw = realloc(ww, sizeof(*nw) * (size_t)n);
+			if(nf)
+				fds = nf;
+			if(nw)
+				ww = nw;
+			if(nf && nw)
+				fds_cap = n;
+		}
+		if(n <= fds_cap) {
+			fds[0] = listen_fd;
+			ww[0] = false;
+			for(int i = 0; i < conn_count; i++) {
+				fds[i + 1] = conns[i]->c.fd;
+				ww[i + 1] = net_conn_want_write(&conns[i]->c);
+			}
+			nsock_wait(fds, ww, n, 5);
+		} else {
+			thread_msleep(5);
+		}
+	}
+
+	/* shutdown: say goodbye, drop everyone, tell the server */
+	for(int i = 0; i < conn_count; i++) {
+		size_t f = net_conn_begin(&conns[i]->c, PMSG_BYE);
+		net_conn_end(&conns[i]->c, f);
+		net_conn_pump(&conns[i]->c, host_now());
+	}
+	while(conn_count > 0)
+		conn_drop(conn_count - 1);
+	for(int tries = 0; tries < 100 && pending_count > 0; tries++) {
+		pending_flush();
+		if(pending_count > 0)
+			thread_msleep(5);
+	}
+
+	void* p;
+	while(tchannel_receive(&out_q, &p, false))
+		free_msg(p);
+
+	free(fds);
+	free(ww);
+	nsock_close(listen_fd);
+	nsock_close(lan_fd);
+	listen_fd = lan_fd = NSOCK_INVALID;
+	return NULL;
+}
+
+bool net_host_enqueue(uint16_t target, const struct client_rpc* call,
+					  bool block) {
+	if(!host_active
+	   || (target == SVOUT_BROADCAST && playing_conns == 0)) {
+		if(call->type == CRPC_CHUNK)
+			free(call->payload.chunk.ids);
+		return target == SVOUT_BROADCAST;
+	}
+
+	struct host_msg* m = malloc(sizeof(*m));
+	if(!m) {
+		if(call->type == CRPC_CHUNK)
+			free(call->payload.chunk.ids);
+		return false;
+	}
+	m->target = target;
+	m->call = *call;
+	/* never block for real: if the host stops while the queue is full, a
+	 * blocking send would hang the server thread forever */
+	while(!tchannel_send(&out_q, m, false)) {
+		if(!block || !host_run) {
+			free_msg(m);
+			return false;
+		}
+		thread_msleep(1);
+	}
+	return true;
+}
+
+bool net_host_start(uint16_t port, const char* world_name) {
+	if(host_active)
+		return true;
+
+	host_t0 = time_get();
+	listen_fd = nsock_listen(port);
+	if(listen_fd < 0) {
+		printf("[net_host] cannot listen on port %u\n", port);
+		return false;
+	}
+	lan_fd = net_lan_announce_open();
+	host_port = port;
+	strncpy(host_world, world_name ? world_name : "World",
+			sizeof(host_world) - 1);
+	host_world[sizeof(host_world) - 1] = 0;
+	memset(slot_used, 0, sizeof(slot_used));
+	pending_head = pending_count = 0;
+	remote_players = 0;
+	playing_conns = 0;
+
+	if(!out_q_ready) {
+		tchannel_init(&out_q, HOST_OUT_QUEUE);
+		out_q_ready = true;
+	}
+
+	host_run = true;
+	host_active = true;
+	svout_set_remote(net_host_enqueue);
+	thread_create(&host_thread, host_thread_main, NULL, 8);
+	printf("[net_host] hosting '%s' on port %u\n", host_world, port);
+	return true;
+}
+
+void net_host_stop(void) {
+	if(!host_active)
+		return;
+	svout_set_remote(NULL);
+	host_run = false;
+	thread_join(&host_thread);
+	host_active = false;
+	remote_players = 0;
+	playing_conns = 0;
+	printf("[net_host] stopped\n");
+}
+
+bool net_host_running(void) {
+	return host_active;
+}
+
+int net_host_remote_players(void) {
+	return remote_players;
+}

@@ -21,6 +21,8 @@
 #include "../../game/game_state.h"
 #include "../input.h"
 #include "../../network/server_interface.h"
+#include "../../network/net_client.h"
+#include "../../network/net_world.h"
 
 #include <GL/glew.h>
 #include <GLFW/glfw3.h>
@@ -88,10 +90,17 @@ void pc_update() {
             if (!quit_requested) {
                 quit_requested = true;
                 gstate.paused = false;
-                screen_set(&screen_select_world);
-                svin_rpc_send(&(struct server_rpc) {
-                    .type = SRPC_UNLOAD_WORLD,
-                });
+                if (net_client_active()) {
+                    /* remote world: nothing to save here, just leave */
+                    net_world_leave();
+                    gstate.world_loaded = false;
+                } else {
+                    net_world_leave();
+                    screen_set(&screen_select_world);
+                    svin_rpc_send(&(struct server_rpc) {
+                        .type = SRPC_UNLOAD_WORLD,
+                    });
+                }
             }
             /* keep looping until the world is fully unloaded/saved */
         } else {

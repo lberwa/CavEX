@@ -1,0 +1,177 @@
+/*
+	Copyright (c) 2026 lberwa
+
+	This file is part of CavEX.
+
+	CavEX is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	CavEX is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+/* Network diagnostics (PC only):
+ *   net_probe             listen for LAN announcements for 5 seconds
+ *   net_probe <host> [p]  join as a client, print what the host sends until
+ *                         the world is loaded, then idle 3 s and leave */
+
+#ifdef PROTO_TESTING
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "net_conn.h"
+#include "net_lan.h"
+#include "net_socket.h"
+#include "protocol.h"
+
+static uint32_t now_ms(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000u + ts.tv_nsec / 1000000u);
+}
+
+static uint8_t* probe_alloc(void) {
+	return malloc(PROTO_CHUNK_MAX_RAW);
+}
+
+static void probe_release(uint8_t* b) {
+	free(b);
+}
+
+static int listen_lan(void) {
+	if(!net_lan_browse_start()) {
+		printf("cannot open UDP port %d\n", NET_LAN_PORT);
+		return 1;
+	}
+	printf("listening for LAN worlds on UDP %d ...\n", NET_LAN_PORT);
+	uint32_t start = now_ms();
+	size_t last = (size_t)-1;
+	while(now_ms() - start < 5000) {
+		struct net_lan_world w[NET_LAN_MAX_WORLDS];
+		size_t n = net_lan_browse_poll(w, now_ms());
+		if(n != last) {
+			for(size_t i = 0; i < n; i++)
+				printf("  %s:%u  '%s'  players=%u  proto=%u\n", w[i].address,
+					   w[i].port, w[i].name, w[i].players, w[i].version);
+			last = n;
+		}
+		usleep(100 * 1000);
+	}
+	net_lan_browse_stop();
+	return 0;
+}
+
+int main(int argc, char** argv) {
+	if(argc < 2)
+		return listen_lan();
+
+	uint16_t port = argc > 2 ? (uint16_t)atoi(argv[2]) : PROTO_DEFAULT_PORT;
+	int fd = nsock_connect(argv[1], port);
+	if(fd < 0) {
+		printf("cannot connect to %s:%u\n", argv[1], port);
+		return 1;
+	}
+
+	struct net_conn c;
+	net_conn_init(&c, fd, now_ms());
+	struct proto_hello h;
+	memset(&h, 0, sizeof(h));
+	h.version = PROTO_VERSION;
+	strcpy(h.game_version, "net_probe");
+	h.num_local = 1;
+	strcpy(h.names[0], "probe");
+	size_t f = net_conn_begin(&c, PMSG_HELLO);
+	proto_write_hello(&c.out, &h);
+	net_conn_end(&c, f);
+
+	int counts[64] = {0};
+	bool loaded = false;
+	uint32_t start = now_ms(), loaded_at = 0;
+	while(net_conn_pump(&c, now_ms())) {
+		uint8_t type;
+		struct wire_reader r;
+		while(net_conn_peek(&c, &type, &r) == 1) {
+			if(type == PMSG_WELCOME) {
+				struct proto_welcome w;
+				proto_read_welcome(&r, &w);
+				printf("welcome: slot %u\n", w.net_ids[0]);
+			} else if(type == PMSG_REJECT) {
+				struct proto_reject j;
+				proto_read_reject(&r, &j);
+				printf("rejected (%u): %s\n", j.reason, j.message);
+				return 1;
+			} else if(type == PMSG_CLIENT_RPC) {
+				struct client_rpc call;
+				uint16_t id;
+				if(proto_read_client_rpc(&r, &call, &id, probe_alloc,
+										 probe_release)
+				   != PROTO_OK) {
+					printf("corrupt client rpc\n");
+					return 1;
+				}
+				if(call.type < 64)
+					counts[call.type]++;
+				if(call.type == CRPC_CHUNK)
+					free(call.payload.chunk.ids);
+				if(call.type == CRPC_PLAYER_POS)
+					printf("player pos %.1f %.1f %.1f (teleport=%d)\n",
+						   call.payload.player_pos.position[0],
+						   call.payload.player_pos.position[1],
+						   call.payload.player_pos.position[2],
+						   call.payload.player_pos.teleport);
+				if(call.type == CRPC_WORLD_LOADED && !loaded) {
+					loaded = true;
+					loaded_at = now_ms();
+					printf("world loaded after %u ms, %d chunks\n",
+						   loaded_at - start, counts[CRPC_CHUNK]);
+				}
+			} else if(type == PMSG_PING) {
+				uint32_t t = wire_get_u32(&r);
+				size_t pf = net_conn_begin(&c, PMSG_PONG);
+				wire_u32(&c.out, t);
+				net_conn_end(&c, pf);
+			} else if(type == PMSG_BYE) {
+				printf("server said bye\n");
+				net_conn_pop(&c);
+				goto done;
+			}
+			net_conn_pop(&c);
+		}
+		if(loaded && now_ms() - loaded_at > 3000)
+			break;
+		if(!loaded && now_ms() - start > 30000) {
+			printf("timeout: world not loaded after 30 s\n");
+			break;
+		}
+		int fds[1] = {c.fd};
+		bool ww[1] = {net_conn_want_write(&c)};
+		nsock_wait(fds, ww, 1, 10);
+	}
+done:
+	printf("messages by type:");
+	for(int i = 0; i < 64; i++)
+		if(counts[i])
+			printf(" %d:%d", i, counts[i]);
+	printf("\n");
+	f = net_conn_begin(&c, PMSG_BYE);
+	net_conn_end(&c, f);
+	net_conn_pump(&c, now_ms());
+	net_conn_close(&c);
+	return loaded ? 0 : 1;
+}
+
+#else
+/* avoid an empty translation unit in the game build */
+typedef int net_probe_unused;
+#endif /* PROTO_TESTING */

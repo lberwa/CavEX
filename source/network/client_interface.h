@@ -240,6 +240,8 @@ struct client_rpc {
 void clin_init(void);
 void clin_update(void);
 void clin_rpc_send(struct client_rpc* call);
+/* resend the client settings on the next clin_update (new server) */
+void clin_settings_invalidate(void);
 bool clin_rpc_try_send(struct client_rpc* call);
 
 /* Chunk-Transfer-Puffer-Pool (siehe client_interface.c). Der Server nimmt einen

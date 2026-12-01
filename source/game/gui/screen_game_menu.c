@@ -25,6 +25,8 @@
 #include "../../stack.h"
 #include "../../util.h"
 #include "../game_state.h"
+#include "../../network/net_client.h"
+#include "../../network/net_world.h"
 #include "screen.h"
 #include "../../sound/sound.h"
 
@@ -58,6 +60,14 @@ static void game_menu_select(int option) {
 			break;
 		case 3:
 			gstate.paused = false;
+			if(net_client_active()) {
+				/* remote world: just leave, the host keeps running it */
+				net_world_leave();
+				gstate.world_loaded = false;
+				screen_set(&screen_mainmenu);
+				break;
+			}
+			net_world_leave(); /* stop hosting before the world goes away */
 			screen_set(&screen_select_world);
 			svin_rpc_send(&(struct server_rpc) {.type = SRPC_UNLOAD_WORLD});
 			break;

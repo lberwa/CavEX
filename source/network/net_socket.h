@@ -55,6 +55,16 @@ int nsock_recv(int fd, void* data, size_t len);
 bool nsock_wait(const int* fds, const bool* want_write, int count,
 				int timeout_ms);
 
+/* UDP socket (non-blocking). bind_port > 0 binds it to that port on all
+ * interfaces (with SO_REUSEADDR), broadcast enables sending to
+ * 255.255.255.255. NSOCK_INVALID on error. */
+int nsock_udp_open(uint16_t bind_port, bool broadcast);
+/* send one datagram to the limited broadcast address */
+bool nsock_udp_broadcast(int fd, uint16_t port, const void* data, size_t len);
+/* > 0 datagram size, NSOCK_WOULD_BLOCK if none; from = dotted IPv4 */
+int nsock_udp_recv(int fd, void* data, size_t len, char* from,
+				   size_t from_size);
+
 void nsock_close(int fd);
 
 #endif
