@@ -120,9 +120,22 @@ static void client_flush_out(struct net_conn* c) {
  * only by the network thread -> no lock needed */
 static volatile uint32_t chunks_imported = 0;
 static uint32_t chunks_acked = 0;
+static uint32_t chunk_base = 0; /* imported count when this session began */
 
 void net_client_chunk_imported(void) {
 	chunks_imported++;
+}
+
+static volatile struct net_client_stats stats;
+
+void net_client_get_stats(struct net_client_stats* out) {
+	out->active = net_client_active();
+	out->rtt_ms = stats.rtt_ms;
+	out->recv_backlog = stats.recv_backlog;
+	out->send_backlog = stats.send_backlog;
+	out->chunks_received = stats.chunks_received;
+	out->chunks_imported = chunks_imported - chunk_base;
+	out->inbox_full = stats.inbox_full;
 }
 
 static void client_send_acks(struct net_conn* c) {
@@ -204,10 +217,13 @@ static bool client_frames(struct net_conn* c) {
 					return false;
 				}
 				client_fix_ids(&call, net_id);
+				if(call.type == CRPC_CHUNK)
+					stats.chunks_received++;
 				net_conn_pop(c);
 				if(!clin_rpc_try_send(&call)) {
 					pending_call = call;
 					have_pending = true;
+					stats.inbox_full++;
 					return true;
 				}
 				continue; /* already popped */
@@ -218,6 +234,9 @@ static bool client_frames(struct net_conn* c) {
 				wire_u32(&c->out, t);
 				net_conn_end(c, f);
 			} break;
+			case PMSG_PONG: /* answer to our own keep-alive PING */
+				stats.rtt_ms = client_now() - wire_get_u32(&r);
+				break;
 			case PMSG_BYE:
 				set_error("Server closed the connection");
 				return false;
@@ -291,6 +310,8 @@ static void* client_thread_main(void* arg) {
 			client_flush_out(&c);
 			client_send_acks(&c);
 		}
+		stats.recv_backlog = (uint32_t)(c.in.len - c.in_pos);
+		stats.send_backlog = (uint32_t)net_conn_pending(&c);
 
 		int fds[1] = {c.fd};
 		bool ww[1] = {net_conn_want_write(&c)};
@@ -331,7 +352,11 @@ bool net_client_start(const char* host, uint16_t port, int num_local) {
 	local_count = num_local;
 	error_text[0] = 0;
 	have_pending = false;
+	stats.rtt_ms = 0;
+	stats.chunks_received = 0;
+	stats.inbox_full = 0;
 	chunks_acked = chunks_imported; /* fresh window for the new server */
+	chunk_base = chunks_imported;
 
 	if(!out_q_ready) {
 		tchannel_init(&out_q, CLIENT_OUT_QUEUE);

@@ -332,6 +332,8 @@ struct server_stats {
 	} gen;
 	/* work time of the last game tick and the smoothed effective tick rate */
 	float tick_ms, tps;
+	/* most chunks in flight to one remote connection (flow control) */
+	int remote_chunks_in_flight;
 };
 
 extern struct server_stats server_stats;

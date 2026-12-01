@@ -38,6 +38,17 @@ bool net_host_running(void);
 /* number of connected remote players (for the UI) */
 int net_host_remote_players(void);
 
+struct net_host_stats {
+	bool active;
+	int connections;
+	uint32_t queued;       /* server messages not yet handed to a connection */
+	uint32_t max_unsent;   /* largest send backlog of a connection (bytes) */
+	uint32_t max_rtt_ms;   /* slowest connection's PING round trip */
+};
+
+/* snapshot for the debug overlay */
+void net_host_get_stats(struct net_host_stats* out);
+
 /* Server thread: queue a message for a remote slot or SVOUT_BROADCAST.
  * The message is copied. For CRPC_CHUNK the malloc'd transfer block
  * (payload.chunk.ids, PROTO_CHUNK_MAX_RAW bytes) is taken over and freed by

@@ -44,6 +44,19 @@ enum net_client_state net_client_state(void);
 const char* net_client_error(void);
 /* true while game messages go to a remote server */
 bool net_client_active(void);
+struct net_client_stats {
+	bool active;
+	uint32_t rtt_ms;          /* last PING round trip */
+	uint32_t recv_backlog;    /* received bytes not yet decoded */
+	uint32_t send_backlog;    /* queued bytes not yet sent */
+	uint32_t chunks_received;
+	uint32_t chunks_imported;
+	uint32_t inbox_full;      /* times the clin inbox was full */
+};
+
+/* snapshot for the debug overlay (values written by the network thread) */
+void net_client_get_stats(struct net_client_stats* out);
+
 /* main thread: a received chunk was imported (acknowledged to the server
  * for chunk flow control) */
 void net_client_chunk_imported(void);

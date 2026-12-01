@@ -2116,8 +2116,11 @@ static void server_local_remote_finish(struct server_local* s, int slot) {
 
 /* Per-connection chunk replication for remote clients (server thread). */
 static void server_local_replicate(struct server_local* s) {
+	int max_in_flight = 0;
 	for(int i = 0; i < s->remote_count; i++) {
 		struct server_remote_client* rc = s->remote_clients + i;
+		if(rc->chunks_in_flight > max_in_flight)
+			max_in_flight = rc->chunks_in_flight;
 
 		/* unload what nobody of this connection needs any more */
 		for(size_t e = 0; e < rc->sent.cap; e++) {
@@ -2183,6 +2186,7 @@ static void server_local_replicate(struct server_local* s) {
 			}
 		}
 	}
+	server_stats.remote_chunks_in_flight = max_in_flight;
 }
 
 static void server_local_player_equip(struct server_player* p,
@@ -4991,6 +4995,8 @@ static void* server_local_thread(void* user) {
 		server_local_update(s);
 		if(s->world_initialized && s->remote_count > 0)
 			server_local_replicate(s);
+		else
+			server_stats.remote_chunks_in_flight = 0;
 		if(s->world_initialized)
 			server_local_sync_players(s);
 		/* autosave remote players once a minute (crash / power loss) */

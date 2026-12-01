@@ -57,6 +57,7 @@ struct host_conn {
 	uint16_t slots[PROTO_MAX_LOCAL_PLAYERS];
 	char peer[32];
 	uint32_t accepted_ms;
+	uint32_t rtt_ms;
 	bool close_after_flush;
 };
 
@@ -68,6 +69,13 @@ static volatile bool host_run = false;
 static volatile bool host_active = false;
 static volatile int remote_players = 0;
 static volatile int playing_conns = 0;
+/* overlay stats: enqueued only by the server thread, the rest only by the
+ * network thread */
+static volatile uint32_t msgs_enqueued = 0;
+static volatile uint32_t msgs_dispatched = 0;
+static volatile int stat_connections = 0;
+static volatile uint32_t stat_max_unsent = 0;
+static volatile uint32_t stat_max_rtt = 0;
 
 /* network thread only */
 static int listen_fd = NSOCK_INVALID;
@@ -282,6 +290,9 @@ static bool conn_frames(struct host_conn* hc) {
 				wire_u32(&hc->c.out, t);
 				net_conn_end(&hc->c, f);
 			} break;
+			case PMSG_PONG: /* answer to our keep-alive PING */
+				hc->rtt_ms = host_now() - wire_get_u32(&r);
+				break;
 			case PMSG_BYE:
 				net_conn_pop(&hc->c);
 				return false;
@@ -325,6 +336,7 @@ static void dispatch_out(void) {
 			}
 		}
 		free_msg(m);
+		msgs_dispatched++;
 	}
 }
 
@@ -362,6 +374,18 @@ static void* host_thread_main(void* arg) {
 		}
 
 		dispatch_out();
+
+		uint32_t max_unsent = 0, max_rtt = 0;
+		for(int i = 0; i < conn_count; i++) {
+			uint32_t u = (uint32_t)net_conn_pending(&conns[i]->c);
+			if(u > max_unsent)
+				max_unsent = u;
+			if(conns[i]->rtt_ms > max_rtt)
+				max_rtt = conns[i]->rtt_ms;
+		}
+		stat_connections = conn_count;
+		stat_max_unsent = max_unsent;
+		stat_max_rtt = max_rtt;
 
 		if(now - last_announce >= HOST_ANNOUNCE_MS) {
 			net_lan_announce(lan_fd, host_port, (uint16_t)remote_players,
@@ -445,6 +469,7 @@ bool net_host_enqueue(uint16_t target, const struct client_rpc* call,
 		}
 		thread_msleep(1);
 	}
+	msgs_enqueued++;
 	return true;
 }
 
@@ -491,6 +516,14 @@ void net_host_stop(void) {
 	remote_players = 0;
 	playing_conns = 0;
 	printf("[net_host] stopped\n");
+}
+
+void net_host_get_stats(struct net_host_stats* out) {
+	out->active = host_active;
+	out->connections = stat_connections;
+	out->queued = msgs_enqueued - msgs_dispatched;
+	out->max_unsent = stat_max_unsent;
+	out->max_rtt_ms = stat_max_rtt;
 }
 
 bool net_host_running(void) {

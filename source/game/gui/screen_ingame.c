@@ -39,6 +39,8 @@
 #include "../../graphics/render_model.h"
 #include "../../network/server_interface.h"
 #include "../../network/server_local.h"
+#include "../../network/net_client.h"
+#include "../../network/net_host.h"
 #include "../../sound/sound.h"
 #include "../../sound/block_sound.h"
 #include "../../chunk_mesher.h"
@@ -822,6 +824,34 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 11, "CREATIVE", GFX_GUI_SCALE * 8, true);
 	if(gstate.local_player && gstate.local_player->data.local_player.flying)
 		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 12, "FLYING (Sneak=down, double Jump=off)", GFX_GUI_SCALE * 8, true);
+
+	/* multiplayer: a backlog that keeps growing shows up here long before
+	 * it turns into noticeable lag */
+	struct net_host_stats nh;
+	net_host_get_stats(&nh);
+	if(nh.active) {
+		snprintf(str, sizeof(str),
+				 "net host: %d conn, queue %u msg, unsent %u KB, rtt %u ms, "
+				 "chunks in flight %d",
+				 nh.connections, (unsigned)nh.queued,
+				 (unsigned)(nh.max_unsent / 1024), (unsigned)nh.max_rtt_ms,
+				 server_stats.remote_chunks_in_flight);
+		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 13, str,
+				   GFX_GUI_SCALE * 8, true);
+	}
+	struct net_client_stats nc;
+	net_client_get_stats(&nc);
+	if(nc.active) {
+		snprintf(str, sizeof(str),
+				 "net client: rtt %u ms, recv backlog %u KB, unsent %u KB, "
+				 "chunks %u/%u, inbox full %u",
+				 (unsigned)nc.rtt_ms, (unsigned)(nc.recv_backlog / 1024),
+				 (unsigned)(nc.send_backlog / 1024),
+				 (unsigned)nc.chunks_imported, (unsigned)nc.chunks_received,
+				 (unsigned)nc.inbox_full);
+		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 14, str,
+				   GFX_GUI_SCALE * 8, true);
+	}
    }
 
 	int icon_offset = GFX_GUI_SCALE * 16;
