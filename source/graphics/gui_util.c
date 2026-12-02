@@ -460,9 +460,11 @@ void gutil_license(int width, int height) {
 				str, size, true);
 }
 
-#define b_size 16
+/* buttons per screen and size of the D-pad navigation grid; buttons beyond
+ * b_size are ignored (never written past the array) */
+#define b_size 32
 #define x_max  3
-#define y_max  6
+#define y_max  12
 #define toggle_width 90
 #define toggle_height 40
 
@@ -514,6 +516,8 @@ void gutil_button(int x, int y, int width, int height,
 					const char* text, void (*func)(int),
 					int arg, int pos_x, int pos_y)
 {
+	if (enable_buttons >= b_size)
+		return;
 	buttons[enable_buttons].x = x;
 	buttons[enable_buttons].y = y;
 	buttons[enable_buttons].width  = width;
@@ -568,39 +572,40 @@ void gutil_button_update() {
 		return;
 	}
 
-	// Zickzack-Suche: Ziel ist die Nachbar-Spalte/-Zeile in Richtung (dx,dy).
-	// Quer dazu wird ausgehend von der aktuellen Position gesucht:
-	// zuerst gleiche Linie, dann +1, -1, +2, -2, ... (unten/rechts zuerst).
+	// Zigzag search: the target is the next column/row in direction (dx,dy)
+	// that holds a button -- empty columns/rows (e.g. a short list above the
+	// bottom buttons) are skipped. Across it the search starts at the current
+	// position: same line first, then +1, -1, +2, -2, ...
 	if (dx != 0) {
-		int col = choosen_pos[0] + dx; // feste Zielspalte
-		if (col < 0 || col >= x_max)
-			return; // am Rand -> Auswahl bleibt
-		int base = choosen_pos[1];
-		for (int i = 0; i < 2 * y_max; i++) {
-			int delta = (i + 1) / 2;
-			int row = (i % 2 == 1) ? base + delta : base - delta;
-			if (row < 0 || row >= y_max)
-				continue;
-			if (buttons_pos[col][row]) {
-				choosen_pos[0] = col;
-				choosen_pos[1] = row;
-				return;
+		for (int col = choosen_pos[0] + dx; col >= 0 && col < x_max;
+			 col += dx) {
+			int base = choosen_pos[1];
+			for (int i = 0; i < 2 * y_max; i++) {
+				int delta = (i + 1) / 2;
+				int row = (i % 2 == 1) ? base + delta : base - delta;
+				if (row < 0 || row >= y_max)
+					continue;
+				if (buttons_pos[col][row]) {
+					choosen_pos[0] = col;
+					choosen_pos[1] = row;
+					return;
+				}
 			}
 		}
 	} else {
-		int row = choosen_pos[1] + dy; // feste Zielzeile
-		if (row < 0 || row >= y_max)
-			return;
-		int base = choosen_pos[0];
-		for (int i = 0; i < 2 * x_max; i++) {
-			int delta = (i + 1) / 2;
-			int col = (i % 2 == 1) ? base + delta : base - delta;
-			if (col < 0 || col >= x_max)
-				continue;
-			if (buttons_pos[col][row]) {
-				choosen_pos[0] = col;
-				choosen_pos[1] = row;
-				return;
+		for (int row = choosen_pos[1] + dy; row >= 0 && row < y_max;
+			 row += dy) {
+			int base = choosen_pos[0];
+			for (int i = 0; i < 2 * x_max; i++) {
+				int delta = (i + 1) / 2;
+				int col = (i % 2 == 1) ? base + delta : base - delta;
+				if (col < 0 || col >= x_max)
+					continue;
+				if (buttons_pos[col][row]) {
+					choosen_pos[0] = col;
+					choosen_pos[1] = row;
+					return;
+				}
 			}
 		}
 	}
@@ -652,8 +657,10 @@ void gutil_button_new_menu() {
 }
 
 void gutil_button_toggle(int x, int y, bool enable, void (*func)(int),
-						   int arg, int pos_x, int pos_y) 
+						   int arg, int pos_x, int pos_y)
 {
+	if (enable_buttons >= b_size)
+		return;
 	buttons[enable_buttons].x = x;
 	buttons[enable_buttons].y = y;
 	buttons[enable_buttons].width  = -1;
