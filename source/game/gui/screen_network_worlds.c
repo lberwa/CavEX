@@ -25,6 +25,7 @@
 
 #include "../../graphics/gfx_settings.h"
 #include "../../graphics/gui_util.h"
+#include "../../network/lobby_client.h"
 #include "../../network/net_client.h"
 #include "../../network/net_lan.h"
 #include "../../network/net_socket.h"
@@ -40,10 +41,21 @@
 #define NWORLDS_VISIBLE 5
 #define NWORLDS_BACK (-1)
 #define NWORLDS_JOIN_IP (-3)
+#define NWORLDS_FRIENDS (-4)
 
-static struct net_lan_world worlds[NET_LAN_MAX_WORLDS];
+/* one row: a LAN world, or a friend's world reached through the lobby */
+struct nw_entry {
+	bool online;
+	struct net_lan_world lan;
+	struct lobby_player friend_host;
+};
+
+static struct net_lan_world lan_worlds[NET_LAN_MAX_WORLDS];
+static struct nw_entry worlds[NET_LAN_MAX_WORLDS + LOBBY_MAX_LIST];
 static size_t world_count = 0;
 static char labels[NWORLDS_VISIBLE][96];
+/* waiting for the lobby to hand out a relay session */
+static bool joining_lobby = false;
 static ptime_t t0;
 static uint32_t last_browse_try;
 static bool browsing = false;
@@ -98,6 +110,7 @@ static void screen_nworlds_reset(struct screen* s, int width, int height) {
 	t0 = time_get();
 	last_browse_try = 0;
 	connecting = false;
+	joining_lobby = false;
 	world_count = 0;
 	requested = -2;
 	nworlds_try_browse();
@@ -134,6 +147,63 @@ static void nworlds_leave(void) {
 	browsing = false;
 }
 
+/* LAN worlds first; then friends' worlds, unless that friend is also seen on
+ * the LAN (same console id) -- the direct connection wins */
+static void nworlds_build_list(uint32_t now) {
+	size_t lan_count = 0;
+	if(browsing)
+		lan_count = net_lan_browse_poll(lan_worlds, now);
+	world_count = 0;
+	for(size_t i = 0; i < lan_count; i++) {
+		struct nw_entry* e = &worlds[world_count++];
+		memset(e, 0, sizeof(*e));
+		e->lan = lan_worlds[i];
+	}
+	if(lobby_client_state() != LOBBYC_ONLINE)
+		return;
+	const struct lobby_list* fl = lobby_client_friends();
+	for(int i = 0; i < fl->count; i++) {
+		const struct lobby_player* p = &fl->entries[i];
+		if(!p->hosting)
+			continue;
+		bool on_lan = false;
+		for(size_t k = 0; k < lan_count; k++)
+			if(!strcmp(lan_worlds[k].host_id, p->id))
+				on_lan = true;
+		if(on_lan)
+			continue;
+		struct nw_entry* e = &worlds[world_count++];
+		memset(e, 0, sizeof(*e));
+		e->online = true;
+		e->friend_host = *p;
+	}
+}
+
+static void nworlds_join_entry(const struct nw_entry* w) {
+	if(w->online) {
+		const struct lobby_player* p = &w->friend_host;
+		if(p->game_version != PROTO_VERSION) {
+			snprintf(status, sizeof(status),
+					 "%s uses a different game version", p->name);
+		} else if(lobby_client_join(p->id)) {
+			joining_lobby = true;
+			snprintf(status, sizeof(status), "Asking %s ...", p->name);
+		} else {
+			snprintf(status, sizeof(status), "Not connected to the lobby");
+		}
+		return;
+	}
+	if(w->lan.version != PROTO_VERSION) {
+		snprintf(status, sizeof(status), "'%s' uses a different game version",
+				 w->lan.name);
+	} else {
+		net_client_start(w->lan.address, w->lan.port,
+						 splitscreen_player_count());
+		connecting = true;
+		snprintf(status, sizeof(status), "Connecting to %s ...", w->lan.name);
+	}
+}
+
 static void screen_nworlds_update(struct screen* s, float dt) {
 	uint32_t now = now_ms();
 
@@ -142,8 +212,29 @@ static void screen_nworlds_update(struct screen* s, float dt) {
 		last_browse_try = now;
 		nworlds_try_browse();
 	}
-	if(browsing && !connecting)
-		world_count = net_lan_browse_poll(worlds, now);
+	if(!connecting && !joining_lobby)
+		nworlds_build_list(now);
+
+	/* the lobby answered our join request */
+	if(joining_lobby) {
+		uint32_t session;
+		char text[96];
+		int r = lobby_client_join_poll(&session, text, sizeof(text));
+		if(r == 1) {
+			char host[64];
+			uint16_t port;
+			lobby_client_endpoint(host, sizeof(host), &port);
+			joining_lobby = false;
+			net_client_start_relay(host, port, session,
+								   splitscreen_player_count());
+			connecting = true;
+			snprintf(status, sizeof(status), "Connecting to %s via %s ...",
+					 text, host);
+		} else if(r == -1) {
+			joining_lobby = false;
+			snprintf(status, sizeof(status), "%s", text);
+		}
+	}
 
 	if(requested != -2) {
 		int r = requested;
@@ -155,26 +246,22 @@ static void screen_nworlds_update(struct screen* s, float dt) {
 								 &screen_network_worlds);
 			return;
 		}
+		if(r == NWORLDS_FRIENDS && !connecting) {
+			lobby_client_join_cancel();
+			nworlds_leave();
+			screen_set(&screen_friends);
+			return;
+		}
 		if(r == NWORLDS_BACK) {
+			lobby_client_join_cancel();
 			net_client_stop();
 			nworlds_leave();
 			gstate.multiplayer_join = false;
 			screen_back();
 			return;
 		}
-		if(!connecting && r >= 0 && (size_t)r < world_count) {
-			struct net_lan_world* w = &worlds[r];
-			if(w->version != PROTO_VERSION) {
-				snprintf(status, sizeof(status),
-						 "'%s' uses a different game version", w->name);
-			} else {
-				net_client_start(w->address, w->port,
-								 splitscreen_player_count());
-				connecting = true;
-				snprintf(status, sizeof(status), "Connecting to %s ...",
-						 w->name);
-			}
-		}
+		if(!connecting && !joining_lobby && r >= 0 && (size_t)r < world_count)
+			nworlds_join_entry(&worlds[r]);
 	}
 
 	if(connecting) {
@@ -197,6 +284,12 @@ static void screen_nworlds_update(struct screen* s, float dt) {
 
 	if(input_pressed(IB_BACK, 0) && !connecting)
 		requested = NWORLDS_BACK;
+
+	/* friend requests etc. while the list is open */
+	char notice[96];
+	if(!connecting && !joining_lobby
+	   && lobby_client_take_notice(notice, sizeof(notice)))
+		snprintf(status, sizeof(status), "%s", notice);
 }
 
 static void screen_nworlds_render2D(struct screen* s, int width, int height) {
@@ -212,7 +305,7 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 	gutil_fit_pointer(&px, &py);
 	gutil_button_reset(0, ptr, px, py);
 
-	const char* title = "LAN Worlds";
+	const char* title = "Network Worlds";
 	gutil_text((vw - gutil_font_width(title, 24)) / 2, 30, title, 24, true);
 	gutil_text((vw - gutil_font_width(status, 16)) / 2, 66, status, 16, true);
 
@@ -220,22 +313,31 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 	size_t shown = world_count < NWORLDS_VISIBLE ? world_count
 												 : NWORLDS_VISIBLE;
 	for(size_t i = 0; i < shown; i++) {
-		snprintf(labels[i], sizeof(labels[i]), "%s  (%u)", worlds[i].name,
-				 worlds[i].players + 1);
+		if(worlds[i].online)
+			snprintf(labels[i], sizeof(labels[i]), "%.28s - %s  (%u, online)",
+					 worlds[i].friend_host.world, worlds[i].friend_host.name,
+					 worlds[i].friend_host.players);
+		else
+			snprintf(labels[i], sizeof(labels[i]), "%s  (%u)",
+					 worlds[i].lan.name, worlds[i].lan.players + 1);
 		gutil_button((vw - bw) / 2, top + (int)i * pitch, bw, bh, labels[i],
 					 nworlds_select, (int)i, 0, (int)i);
 	}
 	if(shown == 0 && browsing && !connecting) {
 		const char* hint = "Open a world to LAN in its game settings";
+		if(lobby_client_state() == LOBBYC_ONLINE)
+			hint = "No LAN worlds, no friend is hosting";
 		gutil_text((vw - gutil_font_width(hint, 14)) / 2, top + 10, hint, 14,
 				   true);
 	}
 
-	gutil_button(vw / 2 - 205, top + NWORLDS_VISIBLE * pitch + 10, 200, bh,
-				 "Join by IP", nworlds_select, NWORLDS_JOIN_IP, 0,
-				 NWORLDS_VISIBLE);
-	gutil_button(vw / 2 + 5, top + NWORLDS_VISIBLE * pitch + 10, 200, bh,
-				 "Back", nworlds_select, NWORLDS_BACK, 1, NWORLDS_VISIBLE);
+	int by = top + NWORLDS_VISIBLE * pitch + 10;
+	gutil_button(vw / 2 - 200, by, 130, bh, "Join by IP", nworlds_select,
+				 NWORLDS_JOIN_IP, 0, NWORLDS_VISIBLE);
+	gutil_button(vw / 2 - 65, by, 130, bh, "Friends", nworlds_select,
+				 NWORLDS_FRIENDS, 1, NWORLDS_VISIBLE);
+	gutil_button(vw / 2 + 70, by, 130, bh, "Back", nworlds_select,
+				 NWORLDS_BACK, 2, NWORLDS_VISIBLE);
 
 	gutil_button_update();
 	gutil_button_render();

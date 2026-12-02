@@ -75,6 +75,8 @@ struct game_state {
 		bool creative_all_items;
 		/* multiplayer identity of this console (remote player save file) */
 		char player_name[17];
+		/* online friends service, "host[:port]"; empty = offline */
+		char lobby_server[64];
 	} settings;
 	sig_atomic_t quit;
 	struct random_gen rand_src;

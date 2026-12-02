@@ -26,6 +26,7 @@
  * world on the LAN while running. */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "client_interface.h"
@@ -37,6 +38,13 @@ void net_host_stop(void);
 bool net_host_running(void);
 /* number of connected remote players (for the UI) */
 int net_host_remote_players(void);
+/* name of the hosted world (valid while running) */
+const char* net_host_world(void);
+/* Take over an already connected socket, e.g. a friend coming in through
+ * the lobby relay. preamble (may be NULL) is sent before anything else.
+ * Any thread. Returns false (and closes fd) if not hosting. */
+bool net_host_adopt(int fd, const char* peer, const void* preamble,
+					size_t preamble_len);
 
 struct net_host_stats {
 	bool active;

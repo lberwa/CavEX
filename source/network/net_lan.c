@@ -18,6 +18,7 @@
 */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "net_lan.h"
@@ -27,13 +28,24 @@
 
 #define NET_LAN_MAGIC 0x4341564Cu /* "CAVL" */
 
+/* CAVEX_NO_LAN=1: neither announce nor see LAN worlds (tests online play
+ * between two instances on the same machine or network) */
+static bool lan_disabled(void) {
+	static int disabled = -1;
+	if(disabled < 0) {
+		const char* env = getenv("CAVEX_NO_LAN");
+		disabled = env && *env && strcmp(env, "0") ? 1 : 0;
+	}
+	return disabled;
+}
+
 int net_lan_announce_open(void) {
 	return nsock_udp_open(0, true);
 }
 
 void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
 					  const char* world_name, const char* host_id) {
-	if(fd < 0)
+	if(fd < 0 || lan_disabled())
 		return;
 	struct wire_buf b;
 	wire_init(&b);
@@ -78,7 +90,13 @@ static void net_lan_store(const struct net_lan_world* w) {
 }
 
 size_t net_lan_browse_poll(struct net_lan_world* out, uint32_t now_ms) {
-	if(browse_fd >= 0) {
+	if(browse_fd >= 0 && lan_disabled()) {
+		uint8_t sink[256];
+		char from[32];
+		while(nsock_udp_recv(browse_fd, sink, sizeof(sink), from, sizeof(from))
+			  > 0)
+			;
+	} else if(browse_fd >= 0) {
 		uint8_t buf[256];
 		char from[32];
 		int n;

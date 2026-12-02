@@ -33,6 +33,7 @@
 #include "config.h"
 #include "config_frozen.h"
 #include "game/game_state.h"
+#include "network/lobby_proto.h"
 #include "network/server_local.h" /* MAX_VIEW_DISTANCE */
 
 /* Legt alle Verzeichnisebenen von path an (wie "mkdir -p"); path ist eine
@@ -188,6 +189,8 @@ void settings_init() {
 	gstate.settings.bg_music_enabled = true;
 	gstate.settings.creative_all_items = false;
 	gstate.settings.player_name[0] = 0;
+	snprintf(gstate.settings.lobby_server, sizeof(gstate.settings.lobby_server),
+			 "%s:%d", LOBBY_DEFAULT_HOST, LOBBY_DEFAULT_PORT);
 
 	if(gstate.config_user.root) {
 		JSON_Object* root = json_object(gstate.config_user.root);
@@ -221,6 +224,10 @@ void settings_init() {
 			snprintf(gstate.settings.player_name,
 					 sizeof(gstate.settings.player_name), "%s",
 					 json_object_dotget_string(root, "settings.player_name"));
+		if(json_object_dothas_value_of_type(root, "settings.lobby_server", JSONString))
+			snprintf(gstate.settings.lobby_server,
+					 sizeof(gstate.settings.lobby_server), "%s",
+					 json_object_dotget_string(root, "settings.lobby_server"));
 	}
 
 	/* first start: give this console a (most likely) unique multiplayer
@@ -254,5 +261,6 @@ void config_save_settings(struct config* c) {
 	json_object_dotset_boolean(root, "settings.bg_music_enabled", gstate.settings.bg_music_enabled);
 	json_object_dotset_boolean(root, "settings.creative_all_items", gstate.settings.creative_all_items);
 	json_object_dotset_string(root, "settings.player_name", gstate.settings.player_name);
+	json_object_dotset_string(root, "settings.lobby_server", gstate.settings.lobby_server);
 	json_serialize_to_file_pretty(c->root, c->filename);
 }

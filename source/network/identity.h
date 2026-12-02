@@ -40,5 +40,10 @@ const char* identity_secret(void);
 void identity_tag(char out[5]);
 /* save key of local player index i: id for player 0, "id_2" ... */
 void identity_player_key(int index, char* out, size_t size);
+/* CAVEX_PROFILE environment variable (sanitized) or NULL. A profile is a
+ * second identity on the same machine: own id, own secret, name suffix. */
+const char* identity_profile(void);
+/* multiplayer name of player 0 (settings name, "-profile" appended), max 16 */
+void identity_player_name(char* out, size_t size);
 
 #endif

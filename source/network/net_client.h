@@ -38,6 +38,10 @@ enum net_client_state {
 
 /* start connecting (main thread); num_local = split-screen players */
 bool net_client_start(const char* host, uint16_t port, int num_local);
+/* same, but through the lobby relay: connects to the lobby at host:port and
+ * attaches to relay session `session` before the normal handshake */
+bool net_client_start_relay(const char* host, uint16_t port, uint32_t session,
+							int num_local);
 /* disconnect and go back to the local server (main thread) */
 void net_client_stop(void);
 enum net_client_state net_client_state(void);

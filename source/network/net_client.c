@@ -28,6 +28,7 @@
 #include "client_interface.h"
 #include "net_client.h"
 #include "identity.h"
+#include "lobby_proto.h"
 #include "net_conn.h"
 #include "net_socket.h"
 #include "protocol.h"
@@ -49,6 +50,11 @@ static char server_host[64];
 static uint16_t server_port;
 static int local_count;
 static uint16_t net_ids[PROTO_MAX_LOCAL_PLAYERS];
+/* relay through the lobby: session != 0; credentials copied in the main
+ * thread (identity is not thread safe) */
+static uint32_t relay_session;
+static char relay_id[IDENTITY_ID_LEN + 1];
+static char relay_secret[IDENTITY_SECRET_LEN + 1];
 static ptime_t client_t0;
 
 static uint32_t client_now(void) {
@@ -267,6 +273,15 @@ static void* client_thread_main(void* arg) {
 	struct net_conn c;
 	net_conn_init(&c, fd, client_now());
 
+	/* relay: the lobby reads this one frame, everything after it goes
+	 * unchanged to the host */
+	if(relay_session) {
+		size_t af = net_conn_begin(&c, (enum proto_msg)LMSG_RELAY_ATTACH);
+		lobby_write_attach(&c.out, relay_session, LOBBY_ROLE_CLIENT, relay_id,
+						   relay_secret);
+		net_conn_end(&c, af);
+	}
+
 	struct proto_hello h;
 	memset(&h, 0, sizeof(h));
 	h.version = PROTO_VERSION;
@@ -276,9 +291,8 @@ static void* client_thread_main(void* arg) {
 	snprintf(h.console_id, sizeof(h.console_id), "%s", identity_console_id());
 	/* identity: the console's player name, split-screen partners get a
 	 * suffix so every player has its own save file on the host */
-	const char* base = gstate.settings.player_name[0]
-		? gstate.settings.player_name
-		: "Player";
+	char base[17];
+	identity_player_name(base, sizeof(base));
 	for(int i = 0; i < local_count; i++) {
 		if(i == 0)
 			snprintf(h.names[i], sizeof(h.names[i]), "%.16s", base);
@@ -340,9 +354,27 @@ static void* client_thread_main(void* arg) {
 	return NULL;
 }
 
+static bool client_start(const char* host, uint16_t port, int num_local,
+						 uint32_t session);
+
+bool net_client_start_relay(const char* host, uint16_t port, uint32_t session,
+							int num_local) {
+	return client_start(host, port, num_local, session);
+}
+
 bool net_client_start(const char* host, uint16_t port, int num_local) {
+	return client_start(host, port, num_local, 0);
+}
+
+static bool client_start(const char* host, uint16_t port, int num_local,
+						 uint32_t session) {
 	if(client_run)
 		net_client_stop();
+	relay_session = session;
+	if(session) {
+		snprintf(relay_id, sizeof(relay_id), "%s", identity_console_id());
+		snprintf(relay_secret, sizeof(relay_secret), "%s", identity_secret());
+	}
 	if(num_local < 1)
 		num_local = 1;
 	if(num_local > PROTO_MAX_LOCAL_PLAYERS)

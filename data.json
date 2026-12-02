@@ -1012,6 +1012,10 @@
       "source/game/gui/screen_network_worlds.c"
     ],
     [
+      "source/game/gui/screen_friends.c",
+      "source/game/gui/screen_friends.c"
+    ],
+    [
       "source/item/tool.h",
       "source/item/tool.h"
     ],
@@ -3830,6 +3834,14 @@
     [
       "source/network/lobby_proto.h",
       "source/network/lobby_proto.h"
+    ],
+    [
+      "source/network/lobby_client.c",
+      "source/network/lobby_client.c"
+    ],
+    [
+      "source/network/lobby_client.h",
+      "source/network/lobby_client.h"
     ],
     [
       "source/lobby/lobby_server.c",

@@ -62,9 +62,20 @@ struct host_conn {
 	bool close_after_flush;
 };
 
+/* a connected socket handed over by another thread (lobby relay) */
+struct host_adopt {
+	int fd;
+	char peer[32];
+	size_t preamble_len;
+	uint8_t preamble[]; /* sent before anything else */
+};
+
+#define HOST_ADOPT_QUEUE 16
+
 /* shared with the server / main thread */
 static struct thread host_thread;
 static struct thread_channel out_q;
+static struct thread_channel adopt_q;
 static bool out_q_ready = false;
 static volatile bool host_run = false;
 static volatile bool host_active = false;
@@ -142,13 +153,13 @@ static void conn_drop(int index) {
 	conns[index] = conns[--conn_count];
 }
 
-static void conn_accept(int fd, const char* peer) {
+static struct host_conn* conn_accept(int fd, const char* peer) {
 	if(conn_count >= conn_cap) {
 		int cap = conn_cap ? conn_cap * 2 : 8;
 		struct host_conn** n = realloc(conns, sizeof(*n) * (size_t)cap);
 		if(!n) {
 			nsock_close(fd);
-			return;
+			return NULL;
 		}
 		conns = n;
 		conn_cap = cap;
@@ -156,7 +167,7 @@ static void conn_accept(int fd, const char* peer) {
 	struct host_conn* hc = calloc(1, sizeof(*hc));
 	if(!hc) {
 		nsock_close(fd);
-		return;
+		return NULL;
 	}
 	net_conn_init(&hc->c, fd, host_now());
 	hc->id = next_conn_id++;
@@ -165,6 +176,28 @@ static void conn_accept(int fd, const char* peer) {
 	snprintf(hc->peer, sizeof(hc->peer), "%s", peer);
 	conns[conn_count++] = hc;
 	printf("[net_host] connection from %s\n", peer);
+	return hc;
+}
+
+/* sockets handed over through net_host_adopt() */
+static void adopt_pending(void) {
+	void* p;
+	while(tchannel_receive(&adopt_q, &p, false)) {
+		struct host_adopt* a = p;
+		struct host_conn* hc = conn_accept(a->fd, a->peer);
+		if(hc && a->preamble_len)
+			wire_bytes(&hc->c.out, a->preamble, a->preamble_len);
+		free(a);
+	}
+}
+
+static void adopt_discard(void) {
+	void* p;
+	while(tchannel_receive(&adopt_q, &p, false)) {
+		struct host_adopt* a = p;
+		nsock_close(a->fd);
+		free(a);
+	}
 }
 
 static void conn_reject(struct host_conn* hc, enum proto_reject_reason reason,
@@ -366,6 +399,7 @@ static void* host_thread_main(void* arg) {
 		int fd;
 		while((fd = nsock_accept(listen_fd, peer, sizeof(peer))) >= 0)
 			conn_accept(fd, peer);
+		adopt_pending();
 
 		pending_flush();
 
@@ -444,6 +478,7 @@ static void* host_thread_main(void* arg) {
 	void* p;
 	while(tchannel_receive(&out_q, &p, false))
 		free_msg(p);
+	adopt_discard();
 
 	free(fds);
 	free(ww);
@@ -508,8 +543,10 @@ bool net_host_start(uint16_t port, const char* world_name) {
 
 	if(!out_q_ready) {
 		tchannel_init(&out_q, HOST_OUT_QUEUE);
+		tchannel_init(&adopt_q, HOST_ADOPT_QUEUE);
 		out_q_ready = true;
 	}
+	adopt_discard(); /* left over from a stop racing an adopt */
 
 	host_run = true;
 	host_active = true;
@@ -545,4 +582,32 @@ bool net_host_running(void) {
 
 int net_host_remote_players(void) {
 	return remote_players;
+}
+
+const char* net_host_world(void) {
+	return host_world;
+}
+
+bool net_host_adopt(int fd, const char* peer, const void* preamble,
+					size_t preamble_len) {
+	if(!host_run || !out_q_ready) {
+		nsock_close(fd);
+		return false;
+	}
+	struct host_adopt* a = malloc(sizeof(*a) + preamble_len);
+	if(!a) {
+		nsock_close(fd);
+		return false;
+	}
+	a->fd = fd;
+	snprintf(a->peer, sizeof(a->peer), "%s", peer ? peer : "relay");
+	a->preamble_len = preamble ? preamble_len : 0;
+	if(a->preamble_len)
+		memcpy(a->preamble, preamble, preamble_len);
+	if(!tchannel_send(&adopt_q, a, false)) {
+		nsock_close(fd);
+		free(a);
+		return false;
+	}
+	return true;
 }

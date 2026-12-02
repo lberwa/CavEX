@@ -21,6 +21,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../config.h"
@@ -33,6 +34,34 @@
 
 static char console_id[IDENTITY_ID_LEN + 1];
 static char secret[IDENTITY_SECRET_LEN + 1];
+
+/* CAVEX_PROFILE (letters/digits, max 8): a second identity on the same
+ * machine, e.g. two game instances on one PC testing online play */
+const char* identity_profile(void) {
+	static char profile[9];
+	static bool checked = false;
+	if(!checked) {
+		checked = true;
+		const char* env = getenv("CAVEX_PROFILE");
+		size_t n = 0;
+		for(; env && *env && n < sizeof(profile) - 1; env++)
+			if(isalnum((unsigned char)*env))
+				profile[n++] = *env;
+		profile[n] = 0;
+	}
+	return profile[0] ? profile : NULL;
+}
+
+/* config key, with the profile appended if one is active */
+static const char* profile_key(const char* base) {
+	static char key[64];
+	const char* p = identity_profile();
+	if(p)
+		snprintf(key, sizeof(key), "%s_%s", base, p);
+	else
+		snprintf(key, sizeof(key), "%s", base);
+	return key;
+}
 
 static void hex_encode(const uint8_t* in, size_t len, char* out) {
 	static const char digits[] = "0123456789abcdef";
@@ -76,6 +105,12 @@ static uint64_t id_from_mac(const uint8_t mac[6]) {
 		h = (h ^ (uint8_t)*c) * 1099511628211ull;
 	for(int i = 0; i < 6; i++)
 		h = (h ^ mac[i]) * 1099511628211ull;
+	const char* p = identity_profile();
+	if(p) {
+		h = (h ^ ':') * 1099511628211ull;
+		for(; *p; p++)
+			h = (h ^ (uint8_t)*p) * 1099511628211ull;
+	}
 	return h;
 }
 
@@ -83,7 +118,7 @@ const char* identity_console_id(void) {
 	if(console_id[0])
 		return console_id;
 
-	const char* stored = config_value(ID_KEY);
+	const char* stored = config_value(profile_key(ID_KEY));
 	if(valid_hex(stored, IDENTITY_ID_LEN)) {
 		snprintf(console_id, sizeof(console_id), "%s", stored);
 		return console_id;
@@ -109,7 +144,7 @@ const char* identity_console_id(void) {
 		platform_random_bytes(raw, sizeof(raw));
 	}
 	hex_encode(raw, sizeof(raw), console_id);
-	config_store(ID_KEY, console_id);
+	config_store(profile_key(ID_KEY), console_id);
 	return console_id;
 }
 
@@ -117,7 +152,7 @@ const char* identity_secret(void) {
 	if(secret[0])
 		return secret;
 
-	const char* stored = config_value(SECRET_KEY);
+	const char* stored = config_value(profile_key(SECRET_KEY));
 	if(valid_hex(stored, IDENTITY_SECRET_LEN)) {
 		snprintf(secret, sizeof(secret), "%s", stored);
 		return secret;
@@ -126,8 +161,22 @@ const char* identity_secret(void) {
 	uint8_t raw[IDENTITY_SECRET_LEN / 2];
 	platform_random_bytes(raw, sizeof(raw));
 	hex_encode(raw, sizeof(raw), secret);
-	config_store(SECRET_KEY, secret);
+	config_store(profile_key(SECRET_KEY), secret);
 	return secret;
+}
+
+void identity_player_name(char* out, size_t size) {
+	const char* base = gstate.settings.player_name[0]
+		? gstate.settings.player_name
+		: "Player";
+	const char* p = identity_profile();
+	if(p) {
+		/* keep the profile visible even if the name is long */
+		int keep = 16 - 1 - (int)strlen(p);
+		snprintf(out, size, "%.*s-%s", keep > 0 ? keep : 0, base, p);
+	} else {
+		snprintf(out, size, "%.16s", base);
+	}
 }
 
 void identity_tag(char out[5]) {

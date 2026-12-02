@@ -76,6 +76,7 @@
 #include "network/server_interface.h"
 #include "network/server_local.h"
 #include "network/net_client.h"
+#include "network/lobby_client.h"
 #include "dedicated.h"
 #include "particle.h"
 #include "platform/gfx.h"
@@ -860,6 +861,7 @@ int main(int argc, char **argv)
 			/ (float)DAY_LENGTH_TICKS;
 
 			ptime_t _prof_t0 = time_get();
+			lobby_client_update();
 			clin_update();
 			/* lost the connection to a remote host -> back to the LAN list */
 			if(net_client_state() == NETC_CLOSED) {
@@ -1826,6 +1828,7 @@ int main(int argc, char **argv)
 //----------------------------------------------------------------------------
 	}
 
+	lobby_client_shutdown();
 	config_save_settings(&gstate.config_user);
 
 	if (gstate.reboot) {

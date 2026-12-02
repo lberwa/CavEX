@@ -207,6 +207,7 @@ set(CAVEX_SOURCES
 				source/game/gui/screen_generate_world.c
 				source/game/gui/screen_select_world.c
 				source/game/gui/screen_network_worlds.c
+				source/game/gui/screen_friends.c
 				source/game/gui/screen_new_world.c
 				source/game/gui/screen_inventory.c
 				source/game/gui/screen_iron_chest.c
@@ -331,6 +332,8 @@ set(CAVEX_SOURCES
 				source/network/net_world.c
 				source/network/player_save.c
 				source/network/identity.c
+				source/network/lobby_client.c
+				source/network/lobby_proto.c
 				source/platform/device_id.c
 				source/run_python.c
 				source/boot/boot.c

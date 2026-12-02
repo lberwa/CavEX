@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #ifndef _WIN32
 #include <poll.h>
@@ -39,6 +40,7 @@
 #include "item/recipe.h"
 #include "network/client_interface.h"
 #include "network/level_archive.h"
+#include "network/lobby_client.h"
 #include "network/net_host.h"
 #include "network/protocol.h"
 #include "network/server_interface.h"
@@ -64,7 +66,7 @@ void cli_print_help(const char* program) {
 	printf("  -p, --port <port>   TCP port (default %d)\n", PROTO_DEFAULT_PORT);
 	printf("  --seed <seed>       seed for a new world (number or text)\n\n");
 	printf("<world> is the world's name or its folder in paths.worlds.\n");
-	printf("Console commands while running: help, list, stop\n");
+	printf("Console commands while running: help, list, friends, accept <name>, stop\n");
 }
 
 bool cli_parse(int argc, char** argv, struct cli_options* out) {
@@ -192,8 +194,38 @@ static void console_command(char* line) {
 			   server_stats.player_count ? server_stats.player_list : "-");
 		printf("connections: %d, server %.1f TPS\n", st.connections,
 			   server_stats.tps);
+	} else if(!strcmp(cmd, "friends")) {
+		printf("lobby: %s\n", lobby_client_status());
+		const struct lobby_list* fl = lobby_client_friends();
+		const struct lobby_list* rl = lobby_client_requests();
+		for(int i = 0; i < fl->count; i++)
+			printf("  friend  %-16s %s\n", fl->entries[i].name,
+				   fl->entries[i].online ? "online" : "offline");
+		for(int i = 0; i < rl->count; i++)
+			printf("  request %-16s (accept %s / decline %s)\n",
+				   rl->entries[i].name, rl->entries[i].name,
+				   rl->entries[i].name);
+		if(!fl->count && !rl->count)
+			printf("  no friends or requests yet; players find this server "
+				   "by searching its name\n");
+	} else if(!strncmp(cmd, "accept ", 7) || !strncmp(cmd, "decline ", 8)) {
+		bool accept = cmd[0] == 'a';
+		const char* who = cmd + (accept ? 7 : 8);
+		const struct lobby_list* rl = lobby_client_requests();
+		int done = 0;
+		for(int i = 0; i < rl->count; i++) {
+			if(!strcmp(who, "all") || !strcasecmp(who, rl->entries[i].name)) {
+				lobby_client_respond(rl->entries[i].id, accept);
+				printf("%s %s\n", accept ? "accepted" : "declined",
+					   rl->entries[i].name);
+				done++;
+			}
+		}
+		if(!done)
+			printf("no request from '%s' (see: friends)\n", who);
 	} else if(!strcmp(cmd, "help")) {
-		printf("commands: list, stop\n");
+		printf("commands: list, friends, accept <name|all>, "
+			   "decline <name|all>, stop\n");
 	} else {
 		printf("unknown command '%s' (try: help)\n", cmd);
 	}
@@ -300,8 +332,25 @@ int dedicated_run(const struct cli_options* opt) {
 		fflush(stdout);
 	}
 
-	while(!stop_requested)
-		console_poll(250);
+	/* online friends: the lobby connection runs while the world is open */
+	gstate.network = true;
+	enum lobby_client_state last_lobby = LOBBYC_OFF;
+	while(!stop_requested) {
+		lobby_client_update();
+		enum lobby_client_state ls = lobby_client_state();
+		if(ls != last_lobby && ls != LOBBYC_CONNECTING) {
+			printf("lobby: %s\n", lobby_client_status());
+			fflush(stdout);
+		}
+		last_lobby = ls;
+		char notice[96];
+		if(lobby_client_take_notice(notice, sizeof(notice))) {
+			printf("lobby: %s\n", notice);
+			fflush(stdout);
+		}
+		console_poll(100);
+	}
+	lobby_client_shutdown();
 
 	printf("stopping: saving players and world ...\n");
 	fflush(stdout);
