@@ -1024,6 +1024,14 @@
       "source/game/gui/screen_profiles.c"
     ],
     [
+      "source/qrcodegen/qrcodegen.c",
+      "source/qrcodegen/qrcodegen.c"
+    ],
+    [
+      "source/qrcodegen/qrcodegen.h",
+      "source/qrcodegen/qrcodegen.h"
+    ],
+    [
       "source/item/tool.h",
       "source/item/tool.h"
     ],

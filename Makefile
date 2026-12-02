@@ -97,7 +97,7 @@ endif
 nropt       ?=  $(shell nproc)
 SOURCES		:=	source source/block source/entity source/graphics source/network \
 				source/game source/game/gui source/platform source/item source/item/items \
-				source/cNBT source/parson source/cubiomes source/boot \
+				source/cNBT source/parson source/qrcodegen source/cubiomes source/boot \
 				source/sound source/sound/mp3 source/sound/mp3/FileOperations \
 				source/sound/mp3/Tools \
 				source/recastnavigation/Recast/Source \

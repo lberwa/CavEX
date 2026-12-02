@@ -40,6 +40,10 @@
 #include "wire.h"
 
 #define LOBBY_DEFAULT_HOST "cavexplorer.duckdns.org"
+/* web site page that confirms a link code; the QR code on the console
+ * points to LOBBY_LINK_URL + code, the text shows LOBBY_LINK_HINT */
+#define LOBBY_LINK_URL "https://cavexplorer.duckdns.org/link/"
+#define LOBBY_LINK_HINT "cavexplorer.duckdns.org/link"
 #define LOBBY_DEFAULT_PORT 25580
 #define LOBBY_PROTO_VERSION 2
 #define LOBBY_MAX_LIST 64

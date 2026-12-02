@@ -27,6 +27,7 @@
 #include "render_block.h"
 #include "texture_atlas.h"
 #include "../game/game_state.h"
+#include "../qrcodegen/qrcodegen.h"
 
 static int gutil_text_collor = 15;
 static int gutil_gui_scale = GFX_GUI_SCALE;
@@ -66,6 +67,58 @@ void gutil_texquad_col(int x, int y, int tx, int ty, int sx, int sy, int width,
 					 y + height, -2},
 		(uint8_t[]) {r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a},
 		(uint16_t[]) {tx, ty, tx + sx, ty, tx + sx, ty + sy, tx, ty + sy});
+}
+
+void gutil_rect(int x, int y, int width, int height, uint8_t r, uint8_t g,
+				uint8_t b, uint8_t a) {
+	gfx_texture(false);
+	gfx_draw_quads(
+		4,
+		(int16_t[]) {x, y, -2, x + width, y, -2, x + width, y + height, -2, x,
+					 y + height, -2},
+		(uint8_t[]) {r, g, b, a, r, g, b, a, r, g, b, a, r, g, b, a},
+		(uint16_t[]) {0, 0, 0, 0, 0, 0, 0, 0});
+	gfx_texture(true);
+}
+
+int gutil_qr(int x, int y, int max_size, const char* text) {
+	/* encoded once per text: a link code stays the same for minutes */
+	static char last[128];
+	static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
+	static bool valid = false;
+	if(strcmp(last, text)) {
+		uint8_t tmp[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
+		snprintf(last, sizeof(last), "%s", text);
+		valid = qrcodegen_encodeText(text, tmp, qr, qrcodegen_Ecc_MEDIUM, 1, 10,
+									 qrcodegen_Mask_AUTO, true);
+	}
+	if(!valid)
+		return 0;
+
+	int n = qrcodegen_getSize(qr);
+	int quiet = 4; /* white border the scanners need, in modules */
+	int module = max_size / (n + 2 * quiet);
+	if(module < 1)
+		module = 1;
+	int total = (n + 2 * quiet) * module;
+	gutil_rect(x, y, total, total, 0xFF, 0xFF, 0xFF, 0xFF);
+	int ox = x + quiet * module, oy = y + quiet * module;
+	for(int row = 0; row < n; row++) {
+		/* one rectangle per horizontal run of dark modules */
+		for(int col = 0; col < n;) {
+			if(!qrcodegen_getModule(qr, col, row)) {
+				col++;
+				continue;
+			}
+			int run = col;
+			while(run < n && qrcodegen_getModule(qr, run, row))
+				run++;
+			gutil_rect(ox + col * module, oy + row * module,
+					   (run - col) * module, module, 0, 0, 0, 0xFF);
+			col = run;
+		}
+	}
+	return total;
 }
 
 void gutil_texquad(int x, int y, int tx, int ty, int sx, int sy, int width,

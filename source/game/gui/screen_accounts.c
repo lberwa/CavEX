@@ -134,19 +134,20 @@ static void screen_accounts_render2D(struct screen* s, int width, int height) {
 	int seconds;
 	const char* code = lobby_client_link_code(&seconds);
 	if(code[0]) {
-		/* the code replaces the list until it is confirmed on the site */
-		static char code_line[32], hint[96], valid[48];
-		snprintf(code_line, sizeof(code_line), "%s", code);
-		gutil_text((vw - gutil_font_width(code_line, 48)) / 2, top + 30,
-				   code_line, 48, true);
-		snprintf(hint, sizeof(hint), "Enter this code at %s",
-				 LOBBY_DEFAULT_HOST);
-		gutil_text((vw - gutil_font_width(hint, 16)) / 2, top + 100, hint, 16,
-				   true);
+		/* the code replaces the list until it is confirmed on the site:
+		 * QR code on the left (scan with a phone), the code to type in as a
+		 * fallback on the right */
+		static char url[96], valid[48];
+		snprintf(url, sizeof(url), "%s%s", LOBBY_LINK_URL, code);
+		int qr = gutil_qr(x0, top, 4 * pitch + bh, url);
+		int tx = x0 + (qr ? qr + 20 : 0);
+		gutil_text(tx, top + 6, "Scan with your phone", 14, true);
+		gutil_text(tx, top + 26, "or enter the code at", 14, true);
+		gutil_text(tx, top + 46, LOBBY_LINK_HINT, 14, true);
+		gutil_text(tx, top + 80, code, 32, true);
 		snprintf(valid, sizeof(valid), "valid for %d:%02d", seconds / 60,
 				 seconds % 60);
-		gutil_text((vw - gutil_font_width(valid, 14)) / 2, top + 126, valid,
-				   14, true);
+		gutil_text(tx, top + 126, valid, 14, true);
 	} else {
 		const struct lobby_accounts* acc = lobby_client_accounts();
 		int shown = acc->count < AC_ROWS ? acc->count : AC_ROWS;
@@ -165,12 +166,9 @@ static void screen_accounts_render2D(struct screen* s, int width, int height) {
 			const char* hint1 = "No account linked to this console yet.";
 			const char* hint2 = "Create one at the web site, then press";
 			const char* hint3 = "'Link account' and enter the code there.";
-			gutil_text((vw - gutil_font_width(hint1, 14)) / 2, top + 10, hint1,
-					   14, true);
-			gutil_text((vw - gutil_font_width(hint2, 14)) / 2, top + 30, hint2,
-					   14, true);
-			gutil_text((vw - gutil_font_width(hint3, 14)) / 2, top + 50, hint3,
-					   14, true);
+			gutil_text((vw - gutil_font_width(hint1, 14)) / 2, top + 10, hint1, 14, true);
+			gutil_text((vw - gutil_font_width(hint2, 14)) / 2, top + 30, hint2, 14, true);
+			gutil_text((vw - gutil_font_width(hint3, 14)) / 2, top + 50, hint3, 14, true);
 		}
 	}
 

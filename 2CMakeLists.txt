@@ -344,6 +344,8 @@ set(CAVEX_SOURCES
 
 				source/parson/parson.c
 
+				source/qrcodegen/qrcodegen.c
+
 				# Recast/Detour-Kernbibliotheken fuer die voxelbasierte Mob-Navigation.
 				# Demo, Tests, DebugUtils und TileCache bleiben ausserhalb des Spiel-Binaries.
 				source/recastnavigation/Recast/Source/Recast.cpp
