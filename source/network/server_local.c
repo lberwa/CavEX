@@ -2202,6 +2202,11 @@ static void server_local_player_equip(struct server_player* p,
 #define INTEREST_EVENT_RANGE 64.0F /* blocks: sounds, particles, hit effects */
 
 static struct server_local* interest_server = NULL;
+static bool create_headless = false;
+
+void server_local_set_headless(bool headless) {
+	create_headless = headless;
+}
 
 static bool interest_near(struct server_local* s,
 						  const struct server_remote_client* rc,
@@ -2233,12 +2238,27 @@ static bool server_local_fanout(const struct client_rpc* call, bool block) {
 	if(!s || s->remote_count == 0)
 		return false;
 
-	enum { BY_CHUNK, BY_RANGE } mode;
+	enum { BY_CHUNK, BY_RANGE, NOT_OWNER } mode;
 	enum world_dim dim = WORLD_DIM_OVERWORLD;
-	float pos[3];
+	float pos[3] = {0, 0, 0};
 	struct entity* e = NULL;
+	uint32_t owner_slot = 0;
 
 	switch(call->type) {
+		/* a player's own state never goes back to its own connection */
+		case CRPC_SPAWN_PLAYER:
+		case CRPC_PLAYER_MOVE:
+		case CRPC_PLAYER_EQUIP: {
+			uint32_t id = call->type == CRPC_SPAWN_PLAYER
+				? call->payload.spawn_player.entity_id
+				: call->type == CRPC_PLAYER_MOVE
+				? call->payload.player_move.entity_id
+				: call->payload.player_equip.entity_id;
+			owner_slot = id & 0x00FFFFFFu;
+			if(owner_slot < SVOUT_LOCAL_SLOTS)
+				return false; /* host player: everyone remote gets it */
+			mode = NOT_OWNER;
+		} break;
 		case CRPC_SET_BLOCK:
 			mode = BY_CHUNK;
 			dim = call->payload.set_block.dimension;
@@ -2284,9 +2304,17 @@ static bool server_local_fanout(const struct client_rpc* call, bool block) {
 		struct server_remote_client* rc = s->remote_clients + i;
 		if(rc->nslots == 0)
 			continue;
-		bool wants = mode == BY_CHUNK
-			? interest_has_chunk(rc, dim, pos[0], pos[2])
-			: interest_near(s, rc, pos);
+		bool wants;
+		if(mode == NOT_OWNER) {
+			wants = true;
+			for(int k = 0; k < rc->nslots; k++)
+				if(rc->slots[k] == owner_slot)
+					wants = false;
+		} else {
+			wants = mode == BY_CHUNK
+				? interest_has_chunk(rc, dim, pos[0], pos[2])
+				: interest_near(s, rc, pos);
+		}
 		if(wants)
 			net_host_enqueue(rc->slots[0], call, block);
 	}
@@ -3258,6 +3286,14 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			int vd = call->payload.client_settings.view_distance;
 #ifdef SPLITSCREEN
 			s->players[pid]->view_distance = vd;
+			/* remote players keep the (unique) name they joined with */
+			if(pid < SVOUT_LOCAL_SLOTS && call->payload.client_settings.name[0]
+			   && strcmp(s->players[pid]->name,
+						 call->payload.client_settings.name)) {
+				memcpy(s->players[pid]->name, call->payload.client_settings.name,
+					   sizeof(s->players[pid]->name));
+				s->players[pid]->vis_spawned = false; /* re-announce */
+			}
 			/* player 0 speaks for the (single, local) client for now */
 			if(pid == 0) {
 				int n = call->payload.client_settings.num_local_players;
@@ -3538,13 +3574,16 @@ static void server_local_update(struct server_local* s) {
 	svin_process_messages(server_local_process, s, false);
 
 	#ifdef SPLITSCREEN
-		int max_players = 4;
+		/* every slot counts: on a dedicated server only remote players
+		 * (slots >= 4) are in the world. During loading the anchor player 0
+		 * has a position. */
 		bool any_active = false;
-		for(int i = 0; i < max_players; i++) {
-			if(s->players[i]->has_pos) any_active = true;
-		}
-		if(!any_active || s->paused)
+		for(int i = 0; i < s->players_cap && !any_active; i++)
+			any_active = s->players[i]->has_pos;
+		if(!any_active || s->paused) {
+			s->loading = false; /* nothing to do: keep the 50 ms pace */
 			return;
+		}
 	#else
 		if(!s->player.has_pos || s->paused)
 			return;
@@ -3681,7 +3720,12 @@ static void server_local_update(struct server_local* s) {
 			}
 			if(_ow_tick_player) {
 				particle_spawn_dim = WORLD_DIM_OVERWORLD;
-			server_world_random_tick(&s->worlds[0], &s->rand_src, s, px, pz,
+				/* around the player that is actually in the overworld (on a
+				 * dedicated server player 0 is only the spawn anchor) */
+				struct server_player* _tp = s->players[s->active_player_id];
+				w_coord_t _tpx = WCOORD_CHUNK_OFFSET(floor(_tp->x));
+				w_coord_t _tpz = WCOORD_CHUNK_OFFSET(floor(_tp->z));
+			server_world_random_tick(&s->worlds[0], &s->rand_src, s, _tpx, _tpz,
 				                         vd > 2 ? vd - 2 : 0);
 				server_world_tick(&s->worlds[0], s);
 			}
@@ -3719,9 +3763,25 @@ static void server_local_update(struct server_local* s) {
 	 * disturbed is never scheduled, so it stays put and doesn't churn. */
 	if(s->world_time % 5 == 0)
 		server_local_tick_fluids(s);
-	server_local_try_spawn_nearby_animal(s, player_x, player_y, player_z);
-	server_local_try_spawn_nearby_dark_monster(s, player_x, player_y,
-												player_z);
+	/* natural spawning near an active overworld player (nobody -> none) */
+	{
+		struct server_player* _sp = NULL;
+		for(int _i = 0; _i < s->players_cap && !_sp; _i++) {
+			struct server_player* _c = s->players[_i];
+			if(_c->active && _c->has_pos
+			   && _c->dimension == WORLD_DIM_OVERWORLD)
+				_sp = _c;
+		}
+		if(_sp) {
+			player_x = (float)_sp->x;
+			player_y = (float)_sp->y;
+			player_z = (float)_sp->z;
+			server_local_try_spawn_nearby_animal(s, player_x, player_y,
+												 player_z);
+			server_local_try_spawn_nearby_dark_monster(s, player_x, player_y,
+														player_z);
+		}
+	}
 
 #ifndef SPLITSCREEN
 	w_coord_t cx, cz;
@@ -4401,6 +4461,14 @@ unload_done: ;
 
 		s->find_spawn = false;
 
+		/* dedicated server: the anchor player is not a real player (no
+		 * mobs chasing it, not shown to anyone); its position keeps the
+		 * spawn area loaded */
+		if(s->headless) {
+			s->players[0]->active = false;
+			s->players[0]->has_pos = false;
+		}
+
 		/* spawn area is loaded and the hotbars were sent -> start the game */
 		svout_rpc_send(&(struct client_rpc) {
 			CRPC_PLAYER_ID(0)
@@ -4999,6 +5067,31 @@ static void* server_local_thread(void* user) {
 			server_stats.remote_chunks_in_flight = 0;
 		if(s->world_initialized)
 			server_local_sync_players(s);
+
+		/* console snapshot of the player list (dedicated server) */
+		static unsigned list_ticks = 0;
+		if(++list_ticks >= 20) {
+			list_ticks = 0;
+			char list[sizeof(server_stats.player_list)];
+			size_t len = 0;
+			int count = 0;
+			list[0] = 0;
+			for(int i = 0; i < s->players_cap; i++) {
+				struct server_player* lp = s->players[i];
+				if(!lp->active || !lp->has_pos)
+					continue;
+				int n = snprintf(list + len, sizeof(list) - len, "%s%s",
+								 count ? ", " : "",
+								 lp->name[0] ? lp->name : "Player");
+				if(n > 0 && len + (size_t)n < sizeof(list))
+					len += (size_t)n;
+				count++;
+			}
+			memcpy(server_stats.player_list, list, sizeof(list));
+			server_stats.player_count = count;
+			server_stats.world_ready
+				= s->world_initialized && s->players[0]->finished_loading;
+		}
 		/* autosave remote players once a minute (crash / power loss) */
 		static unsigned save_ticks = 0;
 		if(s->world_initialized && s->remote_count > 0
@@ -5106,6 +5199,7 @@ void server_local_create(struct server_local* s) {
 	s->world_time = 0;
 	s->active_player_id = 0;
 	s->num_players = 1;
+	s->headless = create_headless;
 	s->remote_clients = NULL;
 	s->remote_count = 0;
 	s->remote_cap = 0;

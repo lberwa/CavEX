@@ -264,6 +264,7 @@ bool proto_write_server_rpc(struct wire_buf* b, const struct server_rpc* c,
 			wire_u8(b, c->payload.client_settings.view_distance);
 			wire_u8(b, c->payload.client_settings.num_local_players);
 			wire_bool(b, c->payload.client_settings.no_damage);
+			wire_str(b, c->payload.client_settings.name);
 			break;
 		case SRPC_SERVER_CONFIG:
 			wire_i32(b, c->payload.server_config.chunk_build_per_tick);
@@ -408,6 +409,8 @@ enum proto_result proto_read_server_rpc(struct wire_reader* r,
 			c->payload.client_settings.view_distance = wire_get_u8(r);
 			c->payload.client_settings.num_local_players = wire_get_u8(r);
 			c->payload.client_settings.no_damage = wire_get_bool(r);
+			wire_get_str(r, c->payload.client_settings.name,
+						 sizeof(c->payload.client_settings.name));
 			break;
 		case SRPC_SERVER_CONFIG:
 			c->payload.server_config.chunk_build_per_tick = wire_get_i32(r);

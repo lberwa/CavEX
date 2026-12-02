@@ -363,6 +363,8 @@ bool tex_gfx_load_file(struct tex_gfx* tex, const char* filename,
 #include "wii/texture.c"
 #endif
 
-#ifdef PLATFORM_PC
+/* the dedicated server (CAVEX_HEADLESS) has no OpenGL: its texture upload
+ * functions live in headless_stubs.c */
+#if defined(PLATFORM_PC) && !defined(CAVEX_HEADLESS)
 #include "pc/texture.c"
 #endif

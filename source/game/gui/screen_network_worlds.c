@@ -20,6 +20,7 @@
 /* Multiplayer: lists the worlds announced on the LAN and joins one. */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../../graphics/gfx_settings.h"
@@ -38,6 +39,7 @@
 
 #define NWORLDS_VISIBLE 5
 #define NWORLDS_BACK (-1)
+#define NWORLDS_JOIN_IP (-3)
 
 static struct net_lan_world worlds[NET_LAN_MAX_WORLDS];
 static size_t world_count = 0;
@@ -51,6 +53,28 @@ static char status[96];
 static int requested = -2;
 /* shown once on the next visit (e.g. why the connection was lost) */
 static char next_message[96];
+/* "Join by IP": address typed on the keyboard, joined when we come back */
+static char join_addr[48] = "";
+static bool join_pending = false;
+
+/* "host" or "host:port" */
+static void nworlds_join_address(const char* addr) {
+	char host[48];
+	snprintf(host, sizeof(host), "%s", addr);
+	uint16_t port = PROTO_DEFAULT_PORT;
+	char* colon = strrchr(host, ':');
+	if(colon) {
+		*colon = 0;
+		int p = atoi(colon + 1);
+		if(p > 0 && p < 65536)
+			port = (uint16_t)p;
+	}
+	if(!host[0])
+		return;
+	net_client_start(host, port, splitscreen_player_count());
+	connecting = true;
+	snprintf(status, sizeof(status), "Connecting to %s:%u ...", host, port);
+}
 
 void screen_network_worlds_message(const char* msg) {
 	snprintf(next_message, sizeof(next_message), "%s", msg ? msg : "");
@@ -80,6 +104,12 @@ static void screen_nworlds_reset(struct screen* s, int width, int height) {
 	if(next_message[0]) {
 		snprintf(status, sizeof(status), "%s", next_message);
 		next_message[0] = 0;
+	}
+	/* back from the keyboard of "Join by IP" */
+	if(join_pending) {
+		join_pending = false;
+		if(join_addr[0])
+			nworlds_join_address(join_addr);
 	}
 }
 
@@ -118,6 +148,13 @@ static void screen_nworlds_update(struct screen* s, float dt) {
 	if(requested != -2) {
 		int r = requested;
 		requested = -2;
+		if(r == NWORLDS_JOIN_IP && !connecting) {
+			join_pending = true;
+			screen_keyboard_open(join_addr, sizeof(join_addr),
+								 "Server address (IP or IP:port)",
+								 &screen_network_worlds);
+			return;
+		}
 		if(r == NWORLDS_BACK) {
 			net_client_stop();
 			nworlds_leave();
@@ -194,8 +231,11 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 				   true);
 	}
 
-	gutil_button((vw - 200) / 2, top + NWORLDS_VISIBLE * pitch + 10, 200, bh,
-				 "Back", nworlds_select, NWORLDS_BACK, 0, NWORLDS_VISIBLE);
+	gutil_button(vw / 2 - 205, top + NWORLDS_VISIBLE * pitch + 10, 200, bh,
+				 "Join by IP", nworlds_select, NWORLDS_JOIN_IP, 0,
+				 NWORLDS_VISIBLE);
+	gutil_button(vw / 2 + 5, top + NWORLDS_VISIBLE * pitch + 10, 200, bh,
+				 "Back", nworlds_select, NWORLDS_BACK, 1, NWORLDS_VISIBLE);
 
 	gutil_button_update();
 	gutil_button_render();

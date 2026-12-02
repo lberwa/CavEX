@@ -836,6 +836,14 @@
       "source/sound/sound.h"
     ],
     [
+      "source/sound/block_sound.c",
+      "source/sound/block_sound.c"
+    ],
+    [
+      "source/sound/block_sound.h",
+      "source/sound/block_sound.h"
+    ],
+    [
       "source/particle.h",
       "source/particle.h"
     ],
@@ -882,6 +890,14 @@
     [
       "source/daytime.c",
       "source/daytime.c"
+    ],
+    [
+      "source/dedicated.c",
+      "source/dedicated.c"
+    ],
+    [
+      "source/dedicated.h",
+      "source/dedicated.h"
     ],
     [
       "source/game/camera.h",
@@ -990,6 +1006,10 @@
     [
       "source/game/gui/screen_select_world.c",
       "source/game/gui/screen_select_world.c"
+    ],
+    [
+      "source/game/gui/screen_network_worlds.c",
+      "source/game/gui/screen_network_worlds.c"
     ],
     [
       "source/item/tool.h",
@@ -1362,6 +1382,10 @@
     [
       "source/platform/time.c",
       "source/platform/time.c"
+    ],
+    [
+      "source/platform/headless_stubs.c",
+      "source/platform/headless_stubs.c"
     ],
     [
       "source/platform/wii/displaylist.c",
@@ -2860,6 +2884,10 @@
       "source/entity/entity.c"
     ],
     [
+      "source/entity/entity_remote_player.c",
+      "source/entity/entity_remote_player.c"
+    ],
+    [
       "source/lodepng/lodepng.h",
       "source/lodepng/lodepng.h"
     ],
@@ -3682,6 +3710,102 @@
     [
       "source/network/inventory_crafting.c",
       "source/network/inventory_crafting.c"
+    ],
+    [
+      "source/network/chunk_set.c",
+      "source/network/chunk_set.c"
+    ],
+    [
+      "source/network/chunk_set.h",
+      "source/network/chunk_set.h"
+    ],
+    [
+      "source/network/net_client.c",
+      "source/network/net_client.c"
+    ],
+    [
+      "source/network/net_client.h",
+      "source/network/net_client.h"
+    ],
+    [
+      "source/network/net_conn.c",
+      "source/network/net_conn.c"
+    ],
+    [
+      "source/network/net_conn.h",
+      "source/network/net_conn.h"
+    ],
+    [
+      "source/network/net_host.c",
+      "source/network/net_host.c"
+    ],
+    [
+      "source/network/net_host.h",
+      "source/network/net_host.h"
+    ],
+    [
+      "source/network/net_lan.c",
+      "source/network/net_lan.c"
+    ],
+    [
+      "source/network/net_lan.h",
+      "source/network/net_lan.h"
+    ],
+    [
+      "source/network/net_probe.c",
+      "source/network/net_probe.c"
+    ],
+    [
+      "source/network/net_socket.c",
+      "source/network/net_socket.c"
+    ],
+    [
+      "source/network/net_socket.h",
+      "source/network/net_socket.h"
+    ],
+    [
+      "source/network/net_world.c",
+      "source/network/net_world.c"
+    ],
+    [
+      "source/network/net_world.h",
+      "source/network/net_world.h"
+    ],
+    [
+      "source/network/player_save.c",
+      "source/network/player_save.c"
+    ],
+    [
+      "source/network/player_save.h",
+      "source/network/player_save.h"
+    ],
+    [
+      "source/network/protocol.c",
+      "source/network/protocol.c"
+    ],
+    [
+      "source/network/protocol.h",
+      "source/network/protocol.h"
+    ],
+    [
+      "source/network/server_out.c",
+      "source/network/server_out.c"
+    ],
+    [
+      "source/network/server_out.h",
+      "source/network/server_out.h"
+    ],
+    [
+      "source/network/test_protocol.c",
+      "source/network/test_protocol.c"
+    ],
+    [
+      "source/network/wire.c",
+      "source/network/wire.c"
+    ],
+    [
+      "source/network/wire.h",
+      "source/network/wire.h"
     ],
     [
       "source/cglm/frustum.h",

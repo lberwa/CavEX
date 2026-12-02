@@ -43,6 +43,12 @@ extern struct screen screen_generate_world;
 
 extern struct screen screen_select_world;
 extern struct screen screen_network_worlds;
+/* Create a new world folder + level.dat under paths.worlds (folder name
+ * derived from name, made unique). seed_str: number, text or "" (random).
+ * out_path receives the world folder. Shared by the menu and --server. */
+bool world_new_on_disk(const char* name, const char* seed_str,
+					   char* out_path, size_t out_len);
+
 /* status line shown on the next visit of the LAN world list */
 void screen_network_worlds_message(const char* msg);
 extern struct screen screen_new_world;

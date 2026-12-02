@@ -23,6 +23,11 @@
 
 static volatile svout_remote_fn remote_send = NULL;
 static volatile svout_fanout_fn fanout = NULL;
+static volatile bool local_enabled = true;
+
+void svout_set_local(bool enabled) {
+	local_enabled = enabled;
+}
 
 void svout_set_fanout(svout_fanout_fn fn) {
 	fanout = fn;
@@ -103,7 +108,11 @@ static bool svout_deliver(struct client_rpc* call, bool block) {
 	bool ok = true;
 
 	bool to_local = route != SVOUT_ROUTE_PLAYER || slot < SVOUT_LOCAL_SLOTS;
-	if(to_local) {
+	if(to_local && !local_enabled) {
+		/* no local client: give the chunk transfer block back */
+		if(call->type == CRPC_CHUNK)
+			clin_chunk_buf_return(call->payload.chunk.ids);
+	} else if(to_local) {
 		if(block)
 			clin_rpc_send(call);
 		else

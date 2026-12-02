@@ -76,6 +76,7 @@
 #include "network/server_interface.h"
 #include "network/server_local.h"
 #include "network/net_client.h"
+#include "dedicated.h"
 #include "particle.h"
 #include "platform/gfx.h"
 #include "platform/input.h"
@@ -549,6 +550,21 @@ static void usb_wait_for_storage(int argc, char** argv) {
 int main(int argc, char **argv) 
 {
 #ifdef PLATFORM_PC
+	/* --help / --server <world> / --server --new <name> (dedicated.c) */
+	struct cli_options cli;
+	if(!cli_parse(argc, argv, &cli))
+		return 2;
+	if(cli.help) {
+		cli_print_help(argc > 0 ? argv[0] : "cavex");
+		return 0;
+	}
+#ifdef CAVEX_HEADLESS
+	/* cavex_server can only run the dedicated server */
+	if(!cli.server) {
+		cli_print_help(argc > 0 ? argv[0] : "cavex_server");
+		return 2;
+	}
+#endif
  #ifndef _WIN32
 	signal(SIGPIPE, SIG_IGN);
 
@@ -660,6 +676,12 @@ int main(int argc, char **argv)
 #endif
 
 	settings_init();
+
+#ifdef PLATFORM_PC
+	/* dedicated server: no window, graphics, sound or input */
+	if(cli.server)
+		return dedicated_run(&cli);
+#endif
 
 	input_init();
 	blocks_init();

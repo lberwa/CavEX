@@ -249,10 +249,10 @@ static bool world_create_level_dat(const char* folder, const char* name,
 	return st == NBT_OK;
 }
 
-/* create the world on disk and start loading it */
-static void new_world_generate(void) {
+bool world_new_on_disk(const char* name, const char* seed_str,
+					   char* out_path, size_t out_len) {
 	char folder[64];
-	snprintf(folder, sizeof(folder), "%s", world_name);
+	snprintf(folder, sizeof(folder), "%s", name);
 	clean_string(folder);
 	if(folder[0] == '\0')
 		snprintf(folder, sizeof(folder), "world");
@@ -262,10 +262,14 @@ static void new_world_generate(void) {
 
 	char chosen[80];
 	unique_folder(worlds, folder, chosen, sizeof(chosen));
+	return world_create_level_dat(chosen, name, parse_seed(seed_str), out_path,
+								  out_len);
+}
 
+/* create the world on disk and start loading it */
+static void new_world_generate(void) {
 	char path[512];
-	int64_t seed = parse_seed(world_seed_str);
-	if(!world_create_level_dat(chosen, world_name, seed, path, sizeof(path)))
+	if(!world_new_on_disk(world_name, world_seed_str, path, sizeof(path)))
 		return;
 
 	struct server_rpc rpc = {0};

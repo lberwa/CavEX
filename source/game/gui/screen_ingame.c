@@ -720,10 +720,58 @@ static int camera_hit_quadrant(const struct camera_ray_result* hit,
 	return 4;
 }
 
+/* Name tags of other players: project the point above the head with the
+ * active camera and draw the name there (no 3D text renderer needed). */
+#define NAME_TAG_RANGE 48.0F
+
+static void render_name_tags(int width, int height) {
+	struct camera* cam = &gstate.camera;
+#ifdef SPLITSCREEN
+	struct world* own_world = gstate_player_world(gstate_active_player());
+#else
+	struct world* own_world = &gstate.world;
+#endif
+	mat4 view_proj;
+	glm_mat4_mul(cam->projection, cam->view, view_proj);
+	int size = GFX_GUI_SCALE * 8;
+
+	dict_entity_it_t it;
+	for(dict_entity_it(it, gstate.entities); !dict_entity_end_p(it);
+		dict_entity_next(it)) {
+		struct entity* e = dict_entity_ref(it)->value;
+		if(e->type != ENTITY_REMOTE_PLAYER || e->world != own_world
+		   || !e->data.remote_player.name[0])
+			continue;
+
+		float dx = e->pos[0] - cam->x, dy = e->pos[1] - cam->y,
+			  dz = e->pos[2] - cam->z;
+		if(dx * dx + dy * dy + dz * dz > NAME_TAG_RANGE * NAME_TAG_RANGE)
+			continue;
+
+		/* eye position + a bit above the head */
+		vec4 world_pos = {e->pos[0], e->pos[1] + 0.55F, e->pos[2], 1.0F};
+		vec4 clip;
+		glm_mat4_mulv(view_proj, world_pos, clip);
+		if(clip[3] < 0.1F)
+			continue; /* behind the camera */
+		float nx = clip[0] / clip[3], ny = clip[1] / clip[3];
+		if(nx < -1.2F || nx > 1.2F || ny < -1.2F || ny > 1.2F)
+			continue;
+
+		const char* name = e->data.remote_player.name;
+		int sx = (int)((nx * 0.5F + 0.5F) * (float)width);
+		int sy = (int)((0.5F - ny * 0.5F) * (float)height);
+		gutil_text(sx - gutil_font_width(name, size) / 2, sy - size, name, size,
+				   true);
+	}
+}
+
 static void screen_ingame_render2D(struct screen* s, int width, int height) {
 	char str[128];
 	if(!active_inventory_window())
 		return;
+
+	render_name_tags(width, height);
 	
    if (gstate.settings.debug) 
    {

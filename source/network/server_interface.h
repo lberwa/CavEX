@@ -100,6 +100,7 @@ struct server_rpc {
 			uint8_t view_distance;     /* requested view distance in chunks */
 			uint8_t num_local_players; /* split-screen players of this client */
 			bool no_damage;            /* debug fast-move: disable damage */
+			char name[17];             /* player name (local players only) */
 		} client_settings;
 		struct {
 			int chunk_build_per_tick;

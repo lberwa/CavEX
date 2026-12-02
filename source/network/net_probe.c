@@ -76,6 +76,8 @@ int main(int argc, char** argv) {
 	if(argc < 2)
 		return listen_lan();
 
+	/* --walk: after loading, walk east for 10 s (tests chunk streaming) */
+	bool walk = argc > 3 && !strcmp(argv[3], "--walk");
 	uint16_t port = argc > 2 ? (uint16_t)atoi(argv[2]) : PROTO_DEFAULT_PORT;
 	int fd = nsock_connect(argv[1], port);
 	if(fd < 0) {
@@ -97,6 +99,9 @@ int main(int argc, char** argv) {
 
 	int counts[64] = {0};
 	uint16_t my_slot = 0;
+	float px = 0, py = 0, pz = 0;
+	uint32_t last_step = 0;
+	int chunks_at_load = 0;
 	bool loaded = false;
 	uint32_t start = now_ms(), loaded_at = 0;
 	while(net_conn_pump(&c, now_ms())) {
@@ -135,6 +140,11 @@ int main(int argc, char** argv) {
 					proto_write_server_rpc(&c.out, &ack, my_slot);
 					net_conn_end(&c, af);
 				}
+				if(call.type == CRPC_PLAYER_POS) {
+					px = call.payload.player_pos.position[0];
+					py = call.payload.player_pos.position[1];
+					pz = call.payload.player_pos.position[2];
+				}
 				if(call.type == CRPC_PLAYER_POS)
 					printf("player pos %.1f %.1f %.1f (teleport=%d)\n",
 						   call.payload.player_pos.position[0],
@@ -146,6 +156,7 @@ int main(int argc, char** argv) {
 					loaded_at = now_ms();
 					printf("world loaded after %u ms, %d chunks\n",
 						   loaded_at - start, counts[CRPC_CHUNK]);
+					chunks_at_load = counts[CRPC_CHUNK];
 				}
 			} else if(type == PMSG_PING) {
 				uint32_t t = wire_get_u32(&r);
@@ -159,8 +170,29 @@ int main(int argc, char** argv) {
 			}
 			net_conn_pop(&c);
 		}
-		if(loaded && now_ms() - loaded_at > 3000)
+		uint32_t wait_after = walk ? 11000 : 3000;
+		if(walk && loaded && now_ms() - loaded_at < 10000
+		   && now_ms() - last_step >= 50) {
+			last_step = now_ms();
+			px += 0.5F; /* 10 blocks per second */
+			struct server_rpc pos = {
+				.type = SRPC_PLAYER_POS,
+				.payload.player_pos.x = px,
+				.payload.player_pos.y = py,
+				.payload.player_pos.z = pz,
+				.payload.player_pos.flying = true,
+			};
+			size_t pf = net_conn_begin(&c, PMSG_SERVER_RPC);
+			proto_write_server_rpc(&c.out, &pos, my_slot);
+			net_conn_end(&c, pf);
+		}
+		if(loaded && now_ms() - loaded_at > wait_after) {
+			if(walk)
+				printf("walked to x=%.0f: %d new chunks, %d unloads\n", px,
+					   counts[CRPC_CHUNK] - chunks_at_load,
+					   counts[CRPC_UNLOAD_CHUNK]);
 			break;
+		}
 		if(!loaded && now_ms() - start > 30000) {
 			printf("timeout: world not loaded after 30 s\n");
 			break;

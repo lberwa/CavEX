@@ -56,6 +56,11 @@ void svout_set_remote(svout_remote_fn fn);
 typedef bool (*svout_fanout_fn)(const struct client_rpc* call, bool block);
 void svout_set_fanout(svout_fanout_fn fn);
 
+/* Dedicated server: there is no local client, nothing may go into the
+ * local client inbox (it would fill up and block the server). Chunk
+ * transfer blocks of the local stream are returned to the pool instead. */
+void svout_set_local(bool enabled);
+
 void svout_rpc_send(struct client_rpc* call);
 /* never blocks; false if nothing could be delivered */
 bool svout_rpc_try_send(struct client_rpc* call);

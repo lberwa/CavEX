@@ -1110,10 +1110,12 @@ void clin_init() {
  * queue just retries next frame. */
 static int last_vd = -1, last_count = -1;
 static bool last_no_damage = false;
+static char last_name[17] = "";
 
 void clin_settings_invalidate(void) {
 	last_vd = -1;
 	last_count = -1;
+	last_name[0] = 0;
 }
 
 static void clin_send_settings(void) {
@@ -1128,23 +1130,37 @@ static void clin_send_settings(void) {
 #else
 	bool no_damage = false;
 #endif
-	if(vd == last_vd && count == last_count && no_damage == last_no_damage)
+	const char* base = gstate.settings.player_name[0]
+		? gstate.settings.player_name
+		: "Player";
+	if(vd == last_vd && count == last_count && no_damage == last_no_damage
+	   && !strcmp(base, last_name))
 		return;
 
 	for(int i = 0; i < count; i++) {
-		if(!svin_rpc_try_send(&(struct server_rpc) {
-			   RPC_PLAYER_ID(i)
-			   .type = SRPC_CLIENT_SETTINGS,
-			   .payload.client_settings.view_distance = (uint8_t)vd,
-			   .payload.client_settings.num_local_players = (uint8_t)count,
-			   .payload.client_settings.no_damage = no_damage,
-		   }))
+		struct server_rpc call = {
+			RPC_PLAYER_ID(i)
+			.type = SRPC_CLIENT_SETTINGS,
+			.payload.client_settings.view_distance = (uint8_t)vd,
+			.payload.client_settings.num_local_players = (uint8_t)count,
+			.payload.client_settings.no_damage = no_damage,
+		};
+		/* same naming as the network handshake: Name, Name_2, ... */
+		if(i == 0)
+			snprintf(call.payload.client_settings.name,
+					 sizeof(call.payload.client_settings.name), "%.16s", base);
+		else
+			snprintf(call.payload.client_settings.name,
+					 sizeof(call.payload.client_settings.name), "%.14s_%c",
+					 base, (char)('1' + i));
+		if(!svin_rpc_try_send(&call))
 			return; /* retry everything next frame */
 	}
 
 	last_vd = vd;
 	last_count = count;
 	last_no_damage = no_damage;
+	snprintf(last_name, sizeof(last_name), "%s", base);
 }
 
 void clin_update() {

@@ -249,6 +249,9 @@ struct server_local {
 	 * The server never reads the client's gstate. */
 	int num_players;
 	bool debug_no_damage;
+	/* dedicated server: no local player; player 0 only anchors the world
+	 * load and is deactivated afterwards */
+	bool headless;
 	/* remote connections (network host) */
 	struct server_remote_client* remote_clients;
 	int remote_count;
@@ -334,6 +337,11 @@ struct server_stats {
 	float tick_ms, tps;
 	/* most chunks in flight to one remote connection (flow control) */
 	int remote_chunks_in_flight;
+	/* active players, refreshed once a second by the server thread (for the
+	 * dedicated server console; other threads must not walk players[]) */
+	int player_count;
+	char player_list[512];
+	bool world_ready; /* world loaded and the spawn area generated */
 };
 
 extern struct server_stats server_stats;
@@ -360,6 +368,8 @@ enum world_dim server_local_entity_dim(const struct server_local* s,
 void server_local_ensure_players(struct server_local* s, int n);
 /* Number of local split-screen players (slots 0..n-1 become active). */
 void server_local_set_local_players(struct server_local* s, int n);
+/* call before server_local_create() for a dedicated (headless) server */
+void server_local_set_headless(bool headless);
 void server_local_create(struct server_local* s);
 bool server_local_try_portal(struct server_local* s, int x, int y, int z);
 void server_local_collapse_portal(struct server_local* s, int x, int y, int z);

@@ -63,7 +63,7 @@ else()
 	message(FATAL_ERROR "Unsupported desktop platform")
 endif()
 
-add_executable(cavex
+set(CAVEX_SOURCES
 				source/block/aabb.c
 				source/block/block_bed.c
 				source/block/block_bedrock.c
@@ -311,6 +311,7 @@ add_executable(cavex
 				source/daytime.c
 				source/lighting.c
 				source/main.c
+				source/dedicated.c
 				source/stack.c
 				source/util.c
 				source/world.c
@@ -371,6 +372,7 @@ add_executable(cavex
 
 				${CAVEX_AUDIO_SOURCES}
 			)
+add_executable(cavex ${CAVEX_SOURCES})
 
 # PA_USE_ALSA=1 ist noetig, damit PortAudio das ALSA-Backend registriert
 # (pa_unix_hostapis.c nimmt PaAlsa_Initialize nur bei #if PA_USE_ALSA in die
@@ -493,4 +495,27 @@ if(Python3_FOUND)
 else()
 	target_compile_definitions(cavex PRIVATE CAVEX_NO_PYTHON=1)
 	message(STATUS "cavex: kein Python-Embedding (Python3 Development.Embed nicht gefunden)")
+endif()
+
+
+# Dedicated server without graphics, sound or input: the same game sources,
+# but the platform graphics/input/sound layers are replaced by no-op stubs,
+# so the binary only needs zlib + pthreads (runs on a plain server/VPS).
+set(CAVEX_SERVER_SOURCES ${CAVEX_SOURCES})
+list(REMOVE_ITEM CAVEX_SERVER_SOURCES ${CAVEX_AUDIO_SOURCES})
+list(FILTER CAVEX_SERVER_SOURCES EXCLUDE REGEX
+	"source/(platform/(gfx|input|displaylist)\\.c|platform/pc/.*|sound/sound\\.c|sound/pc_sound/.*|sound/mp3/.*)$")
+list(APPEND CAVEX_SERVER_SOURCES source/platform/headless_stubs.c)
+add_executable(cavex_server ${CAVEX_SERVER_SOURCES})
+target_compile_definitions(cavex_server PRIVATE PLATFORM_PC CGLM_ALL_UNALIGNED
+	CAVEX_HEADLESS=1 CAVEX_NO_MPG123=1 CAVEX_NO_PYTHON=1)
+get_target_property(CAVEX_INCLUDES cavex INCLUDE_DIRECTORIES)
+target_include_directories(cavex_server PRIVATE ${CAVEX_INCLUDES})
+set_target_properties(cavex_server PROPERTIES C_STANDARD 99 CXX_STANDARD 98)
+if(NOT MSVC)
+	target_compile_options(cavex_server PRIVATE -fwrapv)
+endif()
+target_link_libraries(cavex_server ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB)
+if(NOT WIN32)
+	target_link_libraries(cavex_server m)
 endif()
