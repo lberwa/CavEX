@@ -200,7 +200,8 @@ static void send_cmd_frame(struct net_conn* c, const struct lobby_cmd* cmd) {
  * attach it to the session and give it to net_host, which then sees the
  * friend like any accepted LAN client. */
 static void open_relay_for_host(uint32_t session, const char* friend_name) {
-	if(!net_host_running())
+	/* only worlds opened to friends take relayed players */
+	if(!net_host_running() || !net_host_friends())
 		return;
 	int fd = nsock_connect(t_host, t_port);
 	if(fd < 0) {
@@ -516,7 +517,7 @@ void lobby_client_update(void) {
 
 	/* tell the lobby (and with it our friends) what we host */
 	if(state == LOBBYC_ONLINE) {
-		bool hosting = net_host_running();
+		bool hosting = net_host_running() && net_host_friends();
 		uint16_t players = (uint16_t)(net_host_remote_players() + 1);
 		if(hosting
 		   && (!host_announced || players != host_announced_players

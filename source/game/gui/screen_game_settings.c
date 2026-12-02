@@ -176,9 +176,13 @@ static void set(int s) {
 			break;
 
 		/* multiplayer: host this world on the LAN (stored per world) */
-		case LAN_TOGGLE:
-			net_world_set_lan_open(!net_world_lan_open());
-			break;
+		case LAN_TOGGLE: {
+			/* off -> LAN -> LAN + friends -> off */
+			enum net_visibility v = net_world_visibility();
+			net_world_set_visibility(v == NET_VIS_OFF   ? NET_VIS_LAN
+									 : v == NET_VIS_LAN ? NET_VIS_FRIENDS
+														: NET_VIS_OFF);
+		} break;
 	}
 }
 
@@ -300,7 +304,11 @@ static void screen_gsettings_render2D(struct screen* s, int width, int height) {
 			int back_row = 3;
 			if(can_host) {
 				static char lan_label[32];
-				if(net_world_lan_open())
+				enum net_visibility vis = net_world_visibility();
+				if(vis == NET_VIS_FRIENDS)
+					snprintf(lan_label, sizeof(lan_label), "LAN+Friends (%d)",
+							 net_host_remote_players());
+				else if(vis == NET_VIS_LAN)
 					snprintf(lan_label, sizeof(lan_label), "LAN: open (%d)",
 							 net_host_remote_players());
 				else if(net_world_lan_error())

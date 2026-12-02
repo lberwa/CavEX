@@ -36,16 +36,19 @@ static void flag_path(char* out, size_t size) {
 	snprintf(out, size, "%s/%s", world_path, NET_WORLD_FLAG_FILE);
 }
 
-static bool flag_exists(void) {
+/* stored setting: no file = off, "2" = friends, anything else = LAN (worlds
+ * opened before friends existed contain "1") */
+static enum net_visibility flag_read(void) {
 	if(!world_path[0])
-		return false;
+		return NET_VIS_OFF;
 	char path[600];
 	flag_path(path, sizeof(path));
 	FILE* f = fopen(path, "rb");
 	if(!f)
-		return false;
+		return NET_VIS_OFF;
+	int c = fgetc(f);
 	fclose(f);
-	return true;
+	return c == '2' ? NET_VIS_FRIENDS : NET_VIS_LAN;
 }
 
 void net_world_loading(const char* path, const char* name) {
@@ -58,8 +61,16 @@ void net_world_loading(const char* path, const char* name) {
 
 void net_world_loaded(void) {
 	lan_error[0] = 0;
-	if(flag_exists() && !net_host_start(PROTO_DEFAULT_PORT, world_name))
+	enum net_visibility v = flag_read();
+	net_host_set_friends(v == NET_VIS_FRIENDS);
+	if(v != NET_VIS_OFF && !net_host_start(PROTO_DEFAULT_PORT, world_name))
 		snprintf(lan_error, sizeof(lan_error), "%s", nsock_last_error());
+}
+
+enum net_visibility net_world_visibility(void) {
+	if(!net_host_running())
+		return NET_VIS_OFF;
+	return net_host_friends() ? NET_VIS_FRIENDS : NET_VIS_LAN;
 }
 
 const char* net_world_lan_error(void) {
@@ -75,22 +86,28 @@ bool net_world_lan_open(void) {
 	return net_host_running();
 }
 
-void net_world_set_lan_open(bool open) {
+void net_world_set_visibility(enum net_visibility v) {
 	char path[600];
 	flag_path(path, sizeof(path));
 	lan_error[0] = 0;
-	if(open) {
-		if(!net_host_start(PROTO_DEFAULT_PORT, world_name)) {
-			snprintf(lan_error, sizeof(lan_error), "%s", nsock_last_error());
-			return;
-		}
-		FILE* f = fopen(path, "wb");
-		if(f) {
-			fputs("1\n", f);
-			fclose(f);
-		}
-	} else {
+	if(v == NET_VIS_OFF) {
 		net_host_stop();
+		net_host_set_friends(false);
 		remove(path);
+		return;
+	}
+	/* switching LAN <-> friends keeps everyone connected; friends who came
+	 * in through the relay stay until they leave */
+	net_host_set_friends(v == NET_VIS_FRIENDS);
+	if(!net_host_running()
+	   && !net_host_start(PROTO_DEFAULT_PORT, world_name)) {
+		snprintf(lan_error, sizeof(lan_error), "%s", nsock_last_error());
+		net_host_set_friends(false);
+		return;
+	}
+	FILE* f = fopen(path, "wb");
+	if(f) {
+		fputs(v == NET_VIS_FRIENDS ? "2\n" : "1\n", f);
+		fclose(f);
 	}
 }

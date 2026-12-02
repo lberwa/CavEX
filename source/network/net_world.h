@@ -20,10 +20,17 @@
 #ifndef NET_WORLD_H
 #define NET_WORLD_H
 
-/* Per-world LAN hosting: the "Open to LAN" flag lives as a small file in the
- * world folder, hosting starts automatically when such a world is loaded. */
+/* Per-world hosting: the visibility lives as a small file in the world
+ * folder ("lan_host": "1" = LAN, "2" = LAN + online friends, no file = off),
+ * hosting starts automatically when such a world is loaded. */
 
 #include <stdbool.h>
+
+enum net_visibility {
+	NET_VIS_OFF,
+	NET_VIS_LAN,
+	NET_VIS_FRIENDS, /* LAN + friends through the lobby */
+};
 
 /* remember the world that is being loaded (path = world folder) */
 void net_world_loading(const char* path, const char* name);
@@ -33,9 +40,11 @@ void net_world_loaded(void);
 void net_world_leave(void);
 
 bool net_world_lan_open(void);
+/* current visibility (OFF while hosting failed) */
+enum net_visibility net_world_visibility(void);
 /* why hosting could not start (NULL = no error) */
 const char* net_world_lan_error(void);
-/* toggle in game settings: starts/stops hosting and stores the flag */
-void net_world_set_lan_open(bool open);
+/* game settings: starts/stops hosting and stores the setting */
+void net_world_set_visibility(enum net_visibility v);
 
 #endif

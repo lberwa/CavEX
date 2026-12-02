@@ -40,6 +40,10 @@ bool net_host_running(void);
 int net_host_remote_players(void);
 /* name of the hosted world (valid while running) */
 const char* net_host_world(void);
+/* also open the world to online friends (lobby announcement + relay);
+ * any thread, off by default */
+void net_host_set_friends(bool open);
+bool net_host_friends(void);
 /* Take over an already connected socket, e.g. a friend coming in through
  * the lobby relay. preamble (may be NULL) is sent before anything else.
  * Any thread. Returns false (and closes fd) if not hosting. */

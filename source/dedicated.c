@@ -321,6 +321,9 @@ int dedicated_run(const struct cli_options* opt) {
 
 	uint16_t port = opt->port ? opt->port : PROTO_DEFAULT_PORT;
 	if(!stop_requested) {
+		/* friends may join through the lobby; who is a friend is decided
+		 * with the console commands accept / decline */
+		net_host_set_friends(true);
 		if(!net_host_start(port, name)) {
 			fprintf(stderr, "cannot listen on port %u\n", port);
 			stop_requested = 1;

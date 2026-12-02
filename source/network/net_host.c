@@ -588,6 +588,16 @@ const char* net_host_world(void) {
 	return host_world;
 }
 
+static volatile bool host_friends = false;
+
+void net_host_set_friends(bool open) {
+	host_friends = open;
+}
+
+bool net_host_friends(void) {
+	return host_friends;
+}
+
 bool net_host_adopt(int fd, const char* peer, const void* preamble,
 					size_t preamble_len) {
 	if(!host_run || !out_q_ready) {
