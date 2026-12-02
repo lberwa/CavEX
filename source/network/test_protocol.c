@@ -566,6 +566,7 @@ static void test_loopback(void) {
 	h.num_local = 2;
 	strcpy(h.names[0], "A");
 	strcpy(h.names[1], "B");
+	strcpy(h.console_id, "0123456789abcdef");
 	size_t f = net_conn_begin(&c, PMSG_HELLO);
 	proto_write_hello(&c.out, &h);
 	net_conn_end(&c, f);

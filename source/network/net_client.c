@@ -27,6 +27,7 @@
 #include "../game/game_state.h"
 #include "client_interface.h"
 #include "net_client.h"
+#include "identity.h"
 #include "net_conn.h"
 #include "net_socket.h"
 #include "protocol.h"
@@ -272,6 +273,7 @@ static void* client_thread_main(void* arg) {
 	snprintf(h.game_version, sizeof(h.game_version), "%i.%i.%i_f%i",
 			 VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, VERSION_FORK);
 	h.num_local = (uint8_t)local_count;
+	snprintf(h.console_id, sizeof(h.console_id), "%s", identity_console_id());
 	/* identity: the console's player name, split-screen partners get a
 	 * suffix so every player has its own save file on the host */
 	const char* base = gstate.settings.player_name[0]

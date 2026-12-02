@@ -26,6 +26,7 @@
 #include "../platform/time.h"
 #include "net_conn.h"
 #include "net_host.h"
+#include "identity.h"
 #include "net_lan.h"
 #include "net_socket.h"
 #include "protocol.h"
@@ -221,8 +222,17 @@ static void conn_hello(struct host_conn* hc, struct wire_reader* r) {
 			.player_id = (uint8_t)w.net_ids[i],
 			.payload.player_join.conn_id = hc->id,
 		};
-		strncpy(join.payload.player_join.name, h.names[i],
-				sizeof(join.payload.player_join.name) - 1);
+		snprintf(join.payload.player_join.name,
+				 sizeof(join.payload.player_join.name), "%s", h.names[i]);
+		/* save key: the console id, split-screen partners get a suffix */
+		if(h.console_id[0] && i == 0)
+			snprintf(join.payload.player_join.key,
+					 sizeof(join.payload.player_join.key), "%s",
+					 h.console_id);
+		else if(h.console_id[0])
+			snprintf(join.payload.player_join.key,
+					 sizeof(join.payload.player_join.key), "%.16s_%d",
+					 h.console_id, i + 1);
 		pending_push(&join);
 	}
 	hc->state = CONN_PLAYING;
@@ -389,7 +399,7 @@ static void* host_thread_main(void* arg) {
 
 		if(now - last_announce >= HOST_ANNOUNCE_MS) {
 			net_lan_announce(lan_fd, host_port, (uint16_t)remote_players,
-							 host_world);
+							 host_world, identity_console_id());
 			last_announce = now;
 		}
 
@@ -478,6 +488,9 @@ bool net_host_start(uint16_t port, const char* world_name) {
 		return true;
 
 	host_t0 = time_get();
+	/* compute (and store) the console id here in the main thread; the
+	 * network thread only reads the cached value for the LAN announcement */
+	identity_console_id();
 	listen_fd = nsock_listen(port);
 	if(listen_fd < 0) {
 		printf("[net_host] cannot listen on port %u\n", port);

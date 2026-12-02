@@ -65,6 +65,7 @@ void proto_write_hello(struct wire_buf* b, const struct proto_hello* h) {
 	wire_u8(b, h->num_local);
 	for(int i = 0; i < h->num_local && i < PROTO_MAX_LOCAL_PLAYERS; i++)
 		wire_str(b, h->names[i]);
+	wire_str(b, h->console_id);
 }
 
 bool proto_read_hello(struct wire_reader* r, struct proto_hello* h) {
@@ -78,6 +79,7 @@ bool proto_read_hello(struct wire_reader* r, struct proto_hello* h) {
 		return false;
 	for(int i = 0; i < h->num_local; i++)
 		wire_get_str(r, h->names[i], sizeof(h->names[i]));
+	wire_get_str(r, h->console_id, sizeof(h->console_id));
 	return !r->err;
 }
 

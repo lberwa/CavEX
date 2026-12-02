@@ -32,7 +32,7 @@ int net_lan_announce_open(void) {
 }
 
 void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
-					  const char* world_name) {
+					  const char* world_name, const char* host_id) {
 	if(fd < 0)
 		return;
 	struct wire_buf b;
@@ -42,6 +42,7 @@ void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
 	wire_u16(&b, game_port);
 	wire_u16(&b, players);
 	wire_str(&b, world_name);
+	wire_str(&b, host_id ? host_id : "");
 	if(!b.oom)
 		nsock_udp_broadcast(fd, NET_LAN_PORT, b.data, b.len);
 	wire_free(&b);
@@ -100,6 +101,9 @@ size_t net_lan_browse_poll(struct net_lan_world* out, uint32_t now_ms) {
 			wire_get_str(&r, w.name, sizeof(w.name));
 			if(r.err)
 				continue;
+			/* newer field: hosts of protocol 1 do not send it */
+			if(wire_remaining(&r) > 0)
+				wire_get_str(&r, w.host_id, sizeof(w.host_id));
 			snprintf(w.address, sizeof(w.address), "%s", from);
 			w.last_seen_ms = now_ms;
 			net_lan_store(&w);

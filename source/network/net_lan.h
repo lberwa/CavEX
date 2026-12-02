@@ -37,13 +37,14 @@ struct net_lan_world {
 	uint16_t players;
 	uint16_t version; /* protocol version */
 	char name[48];    /* world name */
+	char host_id[17]; /* console id of the host (LAN preference for friends) */
 	uint32_t last_seen_ms;
 };
 
 /* --- host side (called from the network host thread) --- */
 int net_lan_announce_open(void);
 void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
-					  const char* world_name);
+					  const char* world_name, const char* host_id);
 
 /* --- browser side (called from the UI, never blocks) --- */
 bool net_lan_browse_start(void);

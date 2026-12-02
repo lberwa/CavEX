@@ -1831,7 +1831,8 @@ static void server_local_remote_clear(struct server_local* s) {
 }
 
 static void server_local_player_join(struct server_local* s, int slot,
-									 uint32_t conn_id, const char* name) {
+									 uint32_t conn_id, const char* name,
+									 const char* key) {
 	if(slot < SVOUT_LOCAL_SLOTS || !s->world_initialized)
 		return;
 	server_local_ensure_players(s, slot + 1);
@@ -1883,9 +1884,17 @@ static void server_local_player_join(struct server_local* s, int slot,
 		snprintf(p->name, sizeof(p->name), "%.13s_%d", base, n);
 	}
 
-	/* returning player: restore position, vitals and inventory */
-	if(player_save_load(string_get_cstr(s->level_name), p->name, p)
-	   && p->dimension == WORLD_DIM_NETHER && !s->worlds[1].initialized) {
+	/* save file key: the console id (names can change); without one the
+	 * name is used like before */
+	snprintf(p->save_key, sizeof(p->save_key), "%s",
+			 key && key[0] ? key : p->name);
+
+	/* returning player: restore position, vitals and inventory. A player
+	 * from before the console ids had a name-keyed file: take it over. */
+	const char* level_dir = string_get_cstr(s->level_name);
+	bool loaded = player_save_load(level_dir, p->save_key, p)
+		|| player_save_load(level_dir, p->name, p);
+	if(loaded && p->dimension == WORLD_DIM_NETHER && !s->worlds[1].initialized) {
 		/* the Nether is not running: back to the overworld spawn */
 		p->dimension = WORLD_DIM_OVERWORLD;
 		p->x = p->spawn_x + 0.5;
@@ -1930,7 +1939,7 @@ static void server_local_player_leave(struct server_local* s, int slot) {
 		return;
 	struct server_player* p = s->players[slot];
 	if(p->active && p->remote && s->world_initialized)
-		player_save_store(string_get_cstr(s->level_name), p->name, p);
+		player_save_store(string_get_cstr(s->level_name), p->save_key, p);
 	p->active = false;
 	p->remote = false;
 	p->has_pos = false;
@@ -2411,7 +2420,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 	if(call->type == SRPC_PLAYER_JOIN) {
 		server_local_player_join(s, call->player_id,
 								 call->payload.player_join.conn_id,
-								 call->payload.player_join.name);
+								 call->payload.player_join.name,
+								 call->payload.player_join.key);
 		return;
 	}
 	if(call->type == SRPC_PLAYER_LEAVE) {
@@ -5101,7 +5111,7 @@ static void* server_local_thread(void* user) {
 				struct server_player* rp = s->players[i];
 				if(rp->active && rp->remote && rp->finished_loading)
 					player_save_store(string_get_cstr(s->level_name),
-									  rp->name, rp);
+									  rp->save_key, rp);
 			}
 		}
 

@@ -330,6 +330,8 @@ set(CAVEX_SOURCES
 				source/network/net_client.c
 				source/network/net_world.c
 				source/network/player_save.c
+				source/network/identity.c
+				source/platform/device_id.c
 				source/run_python.c
 				source/boot/boot.c
 

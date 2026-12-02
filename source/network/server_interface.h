@@ -119,6 +119,7 @@ struct server_rpc {
 		struct {
 			uint32_t conn_id; /* players of one connection share chunks */
 			char name[17];
+			char key[24]; /* save file key (console id [+ "_2" ...]) */
 		} player_join;
 		struct {
 			w_coord_t x, y, z;

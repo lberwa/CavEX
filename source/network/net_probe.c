@@ -93,6 +93,7 @@ int main(int argc, char** argv) {
 	strcpy(h.game_version, "net_probe");
 	h.num_local = 1;
 	strcpy(h.names[0], "probe");
+	strcpy(h.console_id, "0123456789abcdef");
 	size_t f = net_conn_begin(&c, PMSG_HELLO);
 	proto_write_hello(&c.out, &h);
 	net_conn_end(&c, f);

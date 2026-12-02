@@ -198,6 +198,7 @@ struct server_player {
 	bool active;
 	bool remote;
 	char name[17];
+	char save_key[24]; /* remote players: save file key (console id) */
 	/* what the other clients were last told about this player
 	 * (CRPC_SPAWN_PLAYER / PLAYER_MOVE / PLAYER_EQUIP) */
 	bool vis_spawned;

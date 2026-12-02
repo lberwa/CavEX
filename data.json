@@ -1388,6 +1388,14 @@
       "source/platform/headless_stubs.c"
     ],
     [
+      "source/platform/device_id.c",
+      "source/platform/device_id.c"
+    ],
+    [
+      "source/platform/device_id.h",
+      "source/platform/device_id.h"
+    ],
+    [
       "source/platform/wii/displaylist.c",
       "source/platform/wii/displaylist.c"
     ],
@@ -3806,6 +3814,14 @@
     [
       "source/network/wire.h",
       "source/network/wire.h"
+    ],
+    [
+      "source/network/identity.c",
+      "source/network/identity.c"
+    ],
+    [
+      "source/network/identity.h",
+      "source/network/identity.h"
     ],
     [
       "source/cglm/frustum.h",

@@ -37,7 +37,8 @@
 #include "wire.h"
 
 #define PROTO_MAGIC 0x43415658u /* "CAVX" */
-#define PROTO_VERSION 1
+/* 2: console id in HELLO and in the LAN announcement */
+#define PROTO_VERSION 2
 #define PROTO_DEFAULT_PORT 25566
 /* upper bound for a single frame (a compressed chunk is far below this) */
 #define PROTO_MAX_FRAME (512u * 1024u)
@@ -70,6 +71,7 @@ struct proto_hello {
 	char game_version[32];
 	uint8_t num_local;
 	char names[PROTO_MAX_LOCAL_PLAYERS][PROTO_NAME_LEN + 1];
+	char console_id[17]; /* identity of the console (save file key) */
 };
 
 struct proto_welcome {
