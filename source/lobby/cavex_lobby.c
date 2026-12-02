@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
 		.port = LOBBY_DEFAULT_PORT,
 		.data_file = "lobby.json",
 		.quiet = false,
+		.admin_fd = -1, /* the web site's API comes later */
 	};
 
 	for(int i = 1; i < argc; i++) {

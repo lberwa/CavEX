@@ -1016,6 +1016,14 @@
       "source/game/gui/screen_friends.c"
     ],
     [
+      "source/game/gui/screen_accounts.c",
+      "source/game/gui/screen_accounts.c"
+    ],
+    [
+      "source/game/gui/screen_profiles.c",
+      "source/game/gui/screen_profiles.c"
+    ],
+    [
       "source/item/tool.h",
       "source/item/tool.h"
     ],

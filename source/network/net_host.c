@@ -18,10 +18,12 @@
 */
 
 #include <assert.h>
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "../game/game_state.h"
 #include "../platform/thread.h"
 #include "../platform/time.h"
 #include "net_conn.h"
@@ -56,6 +58,8 @@ struct host_conn {
 	enum conn_state state;
 	int nslots;
 	uint16_t slots[PROTO_MAX_LOCAL_PLAYERS];
+	/* account players of this connection ("" = guest) */
+	char profiles[PROTO_MAX_LOCAL_PLAYERS][17];
 	char peer[32];
 	uint32_t accepted_ms;
 	uint32_t rtt_ms;
@@ -94,6 +98,9 @@ static int listen_fd = NSOCK_INVALID;
 static int lan_fd = NSOCK_INVALID;
 static uint16_t host_port;
 static char host_world[48];
+/* account players playing on the host itself (copied at start) */
+static char local_profiles[4][17];
+static int local_profile_count = 0;
 static struct host_conn** conns = NULL;
 static int conn_count = 0;
 static int conn_cap = 0;
@@ -220,6 +227,30 @@ static int slot_alloc(void) {
 	return -1;
 }
 
+static bool profile_valid(const char* id) {
+	if(strlen(id) != 16)
+		return false;
+	for(int k = 0; k < 16; k++)
+		if(!isxdigit((unsigned char)id[k]))
+			return false;
+	return true;
+}
+
+/* is this account player already here (remote or on the host itself)? */
+static bool host_profile_taken(const char* id) {
+	for(int s = 0; s < local_profile_count; s++)
+		if(!strcmp(local_profiles[s], id))
+			return true;
+	for(int c = 0; c < conn_count; c++) {
+		if(conns[c]->state != CONN_PLAYING)
+			continue;
+		for(int i = 0; i < conns[c]->nslots; i++)
+			if(!strcmp(conns[c]->profiles[i], id))
+				return true;
+	}
+	return false;
+}
+
 static void conn_hello(struct host_conn* hc, struct wire_reader* r) {
 	struct proto_hello h;
 	if(!proto_read_hello(r, &h)) {
@@ -229,6 +260,26 @@ static void conn_hello(struct host_conn* hc, struct wire_reader* r) {
 	if(h.version != PROTO_VERSION) {
 		conn_reject(hc, PREJECT_VERSION, "Different game version");
 		return;
+	}
+
+	/* an account player is in a world only once: not twice through two
+	 * consoles, and not while playing on the host itself */
+	for(int i = 0; i < h.num_local; i++) {
+		if(!profile_valid(h.profile_ids[i]))
+			h.profile_ids[i][0] = 0;
+		if(!h.profile_ids[i][0])
+			continue;
+		bool taken = host_profile_taken(h.profile_ids[i]);
+		for(int k = 0; k < i && !taken; k++)
+			if(!strcmp(h.profile_ids[k], h.profile_ids[i]))
+				taken = true;
+		if(taken) {
+			char msg[64];
+			snprintf(msg, sizeof(msg), "%s is already in this world",
+					 h.names[i]);
+			conn_reject(hc, PREJECT_DENIED, msg);
+			return;
+		}
 	}
 
 	struct proto_welcome w = {.num_local = h.num_local};
@@ -257,8 +308,15 @@ static void conn_hello(struct host_conn* hc, struct wire_reader* r) {
 		};
 		snprintf(join.payload.player_join.name,
 				 sizeof(join.payload.player_join.name), "%s", h.names[i]);
-		/* save key: the console id, split-screen partners get a suffix */
-		if(h.console_id[0] && i == 0)
+		/* save key: the account player, else the console id (split-screen
+		 * partners get a suffix) */
+		snprintf(hc->profiles[i], sizeof(hc->profiles[i]), "%s",
+				 h.profile_ids[i]);
+		if(h.profile_ids[i][0])
+			snprintf(join.payload.player_join.key,
+					 sizeof(join.payload.player_join.key), "p_%s",
+					 h.profile_ids[i]);
+		else if(h.console_id[0] && i == 0)
 			snprintf(join.payload.player_join.key,
 					 sizeof(join.payload.player_join.key), "%s",
 					 h.console_id);
@@ -538,6 +596,13 @@ bool net_host_start(uint16_t port, const char* world_name) {
 	host_world[sizeof(host_world) - 1] = 0;
 	memset(slot_used, 0, sizeof(slot_used));
 	pending_head = pending_count = 0;
+	local_profile_count = 0;
+	for(int s = 0; s < splitscreen_player_count() && s < 4; s++) {
+		const char* pid = identity_local_profile(s);
+		if(pid)
+			snprintf(local_profiles[local_profile_count++],
+					 sizeof(local_profiles[0]), "%s", pid);
+	}
 	remote_players = 0;
 	playing_conns = 0;
 

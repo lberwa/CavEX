@@ -256,7 +256,8 @@ static void screen_nworlds_update(struct screen* s, float dt) {
 			lobby_client_join_cancel();
 			net_client_stop();
 			nworlds_leave();
-			gstate.multiplayer_join = false;
+			/* keep multiplayer_join: going forward again from the previous
+			 * screen must lead back here (the main menu sets it anyway) */
 			screen_back();
 			return;
 		}
@@ -325,7 +326,9 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 	}
 	if(shown == 0 && browsing && !connecting) {
 		const char* hint = "Open a world to LAN in its game settings";
-		if(lobby_client_state() == LOBBYC_ONLINE)
+		if(lobby_client_state() == LOBBYC_ONLINE && !lobby_client_has_player())
+			hint = "No LAN worlds (guests see LAN worlds only)";
+		else if(lobby_client_state() == LOBBYC_ONLINE)
 			hint = "No LAN worlds, no friend is hosting";
 		gutil_text((vw - gutil_font_width(hint, 14)) / 2, top + 10, hint, 14,
 				   true);

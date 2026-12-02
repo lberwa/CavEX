@@ -20,9 +20,11 @@
 #ifndef LOBBY_SERVER_H
 #define LOBBY_SERVER_H
 
-/* The lobby service: accounts, name search, friend requests, presence, host
- * announcements and the relay between a host and its friends. Single
- * threaded (poll), data persisted as JSON. */
+/* The lobby service: devices, accounts with players, account friendships,
+ * device linking by code, presence, host announcements and the relay
+ * between a host and its friends. Single threaded (poll), data persisted
+ * as JSON. Accounts, players and friendships are made through admin
+ * commands (the web site's API later). */
 
 #include <signal.h>
 #include <stdbool.h>
@@ -30,8 +32,9 @@
 
 struct lobby_config {
 	uint16_t port;
-	const char* data_file; /* accounts, friendships, pending requests */
+	const char* data_file; /* devices, accounts, players, friendships */
 	bool quiet;            /* no log output (tests) */
+	int admin_fd;          /* line commands (see lobby_server.c), -1 = none */
 };
 
 /* runs until *stop becomes non-zero; returns 0, or 1 if the port cannot be

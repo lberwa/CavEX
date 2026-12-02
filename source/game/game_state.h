@@ -77,6 +77,10 @@ struct game_state {
 		char player_name[17];
 		/* online friends service, "host[:port]"; empty = offline */
 		char lobby_server[64];
+		/* account player picked per local player slot (id empty = guest,
+		 * LAN and local play only); the name is kept for offline use */
+		char profile_id[4][17];
+		char profile_name[4][17];
 	} settings;
 	sig_atomic_t quit;
 	struct random_gen rand_src;

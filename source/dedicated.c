@@ -40,6 +40,7 @@
 #include "item/recipe.h"
 #include "network/client_interface.h"
 #include "network/level_archive.h"
+#include "network/identity.h"
 #include "network/lobby_client.h"
 #include "network/net_host.h"
 #include "network/protocol.h"
@@ -66,7 +67,8 @@ void cli_print_help(const char* program) {
 	printf("  -p, --port <port>   TCP port (default %d)\n", PROTO_DEFAULT_PORT);
 	printf("  --seed <seed>       seed for a new world (number or text)\n\n");
 	printf("<world> is the world's name or its folder in paths.worlds.\n");
-	printf("Console commands while running: help, list, friends, accept <name>, stop\n");
+	printf("Console commands while running: help, list, friends, accounts, "
+		   "link, use <player>, stop\n");
 }
 
 bool cli_parse(int argc, char** argv, struct cli_options* out) {
@@ -171,6 +173,8 @@ static bool find_world(const char* wanted, char* path, size_t path_size,
 /* ---------------------------------------------------------------- console */
 
 static volatile sig_atomic_t stop_requested = 0;
+/* 'link' was typed: print the code once it arrives */
+static bool link_code_wanted = false;
 
 static void on_signal(int sig) {
 	(void)sig;
@@ -196,36 +200,75 @@ static void console_command(char* line) {
 			   server_stats.tps);
 	} else if(!strcmp(cmd, "friends")) {
 		printf("lobby: %s\n", lobby_client_status());
-		const struct lobby_list* fl = lobby_client_friends();
-		const struct lobby_list* rl = lobby_client_requests();
-		for(int i = 0; i < fl->count; i++)
-			printf("  friend  %-16s %s\n", fl->entries[i].name,
-				   fl->entries[i].online ? "online" : "offline");
-		for(int i = 0; i < rl->count; i++)
-			printf("  request %-16s (accept %s / decline %s)\n",
-				   rl->entries[i].name, rl->entries[i].name,
-				   rl->entries[i].name);
-		if(!fl->count && !rl->count)
-			printf("  no friends or requests yet; players find this server "
-				   "by searching its name\n");
-	} else if(!strncmp(cmd, "accept ", 7) || !strncmp(cmd, "decline ", 8)) {
-		bool accept = cmd[0] == 'a';
-		const char* who = cmd + (accept ? 7 : 8);
-		const struct lobby_list* rl = lobby_client_requests();
-		int done = 0;
-		for(int i = 0; i < rl->count; i++) {
-			if(!strcmp(who, "all") || !strcasecmp(who, rl->entries[i].name)) {
-				lobby_client_respond(rl->entries[i].id, accept);
-				printf("%s %s\n", accept ? "accepted" : "declined",
-					   rl->entries[i].name);
-				done++;
+		if(!identity_local_profile(0)) {
+			printf("  the server plays as a guest; pick an account player "
+				   "with 'use <player>' (see: accounts)\n");
+		} else {
+			const struct lobby_list* fl = lobby_client_friends();
+			for(int i = 0; i < fl->count; i++)
+				printf("  %-16s (%s) %s\n", fl->entries[i].name,
+					   fl->entries[i].account,
+					   fl->entries[i].online ? "online" : "offline");
+			if(!fl->count)
+				printf("  no friends yet; friendships are made on the web "
+					   "site\n");
+		}
+	} else if(!strcmp(cmd, "accounts")) {
+		const struct lobby_accounts* acc = lobby_client_accounts();
+		for(int a = 0; a < acc->count; a++) {
+			printf("  account %s:", acc->entries[a].name);
+			for(int p = 0; p < acc->entries[a].player_count; p++)
+				printf(" %s", acc->entries[a].players[p].name);
+			printf("\n");
+		}
+		if(!acc->count)
+			printf("  no account linked (use: link)\n");
+		printf("  hosting as: %s\n", identity_local_profile(0)
+										 ? gstate.settings.profile_name[0]
+										 : "guest (LAN only)");
+	} else if(!strcmp(cmd, "link")) {
+		if(lobby_client_state() != LOBBYC_ONLINE)
+			printf("not connected to the lobby: %s\n", lobby_client_status());
+		else {
+			lobby_client_link_start();
+			printf("asking for a link code ...\n");
+			link_code_wanted = true;
+		}
+	} else if(!strncmp(cmd, "use ", 4)) {
+		const char* who = cmd + 4;
+		const struct lobby_accounts* acc = lobby_client_accounts();
+		bool found = false;
+		for(int a = 0; a < acc->count && !found; a++) {
+			for(int p = 0; p < acc->entries[a].player_count && !found; p++) {
+				const struct lobby_profile* pr = &acc->entries[a].players[p];
+				if(!strcasecmp(who, pr->name)) {
+					snprintf(gstate.settings.profile_id[0],
+							 sizeof(gstate.settings.profile_id[0]), "%s",
+							 pr->id);
+					snprintf(gstate.settings.profile_name[0],
+							 sizeof(gstate.settings.profile_name[0]), "%s",
+							 pr->name);
+					found = true;
+				}
 			}
 		}
-		if(!done)
-			printf("no request from '%s' (see: friends)\n", who);
+		if(!strcasecmp(who, "guest")) {
+			gstate.settings.profile_id[0][0] = 0;
+			gstate.settings.profile_name[0][0] = 0;
+			found = true;
+		}
+		if(found) {
+			config_save_settings(&gstate.config_user);
+			printf("hosting as %s\n", gstate.settings.profile_id[0][0]
+										  ? gstate.settings.profile_name[0]
+										  : "guest (LAN only)");
+		} else {
+			printf("no player '%s' in the linked accounts (see: accounts)\n",
+				   who);
+		}
 	} else if(!strcmp(cmd, "help")) {
-		printf("commands: list, friends, accept <name|all>, "
-			   "decline <name|all>, stop\n");
+		printf("commands: list, friends, accounts, link, use <player|guest>, "
+			   "stop\n");
 	} else {
 		printf("unknown command '%s' (try: help)\n", cmd);
 	}
@@ -324,6 +367,7 @@ int dedicated_run(const struct cli_options* opt) {
 		/* friends may join through the lobby; who is a friend is decided
 		 * with the console commands accept / decline */
 		net_host_set_friends(true);
+		gstate.num_players = 1; /* one "local player": the account it hosts as */
 		if(!net_host_start(port, name)) {
 			fprintf(stderr, "cannot listen on port %u\n", port);
 			stop_requested = 1;
@@ -343,9 +387,20 @@ int dedicated_run(const struct cli_options* opt) {
 		enum lobby_client_state ls = lobby_client_state();
 		if(ls != last_lobby && ls != LOBBYC_CONNECTING) {
 			printf("lobby: %s\n", lobby_client_status());
+			if(ls == LOBBYC_ONLINE && !identity_local_profile(0))
+				printf("lobby: hosting as guest - friends cannot see this "
+					   "world (see: accounts, link, use)\n");
 			fflush(stdout);
 		}
 		last_lobby = ls;
+		int seconds;
+		const char* code = lobby_client_link_code(&seconds);
+		if(link_code_wanted && code[0]) {
+			link_code_wanted = false;
+			printf("link code: %s  (enter it at %s within %d minutes)\n", code,
+				   LOBBY_DEFAULT_HOST, seconds / 60);
+			fflush(stdout);
+		}
 		char notice[96];
 		if(lobby_client_take_notice(notice, sizeof(notice))) {
 			printf("lobby: %s\n", notice);

@@ -44,6 +44,7 @@
 #include "../sound/block_sound.h"
 #include "server_interface.h"
 #include "server_local.h"
+#include "identity.h"
 #include "net_client.h"
 #include "server_out.h"
 
@@ -1110,12 +1111,12 @@ void clin_init() {
  * queue just retries next frame. */
 static int last_vd = -1, last_count = -1;
 static bool last_no_damage = false;
-static char last_name[17] = "";
+static char last_names[4][17];
 
 void clin_settings_invalidate(void) {
 	last_vd = -1;
 	last_count = -1;
-	last_name[0] = 0;
+	memset(last_names, 0, sizeof(last_names));
 }
 
 static void clin_send_settings(void) {
@@ -1130,11 +1131,16 @@ static void clin_send_settings(void) {
 #else
 	bool no_damage = false;
 #endif
-	const char* base = gstate.settings.player_name[0]
-		? gstate.settings.player_name
-		: "Player";
+	/* account player names, or "Name", "Name_2", ... for guests */
+	char names[4][17];
+	bool names_same = true;
+	for(int i = 0; i < 4; i++) {
+		identity_local_name(i, names[i], sizeof(names[i]));
+		if(strcmp(names[i], last_names[i]))
+			names_same = false;
+	}
 	if(vd == last_vd && count == last_count && no_damage == last_no_damage
-	   && !strcmp(base, last_name))
+	   && names_same)
 		return;
 
 	for(int i = 0; i < count; i++) {
@@ -1145,14 +1151,10 @@ static void clin_send_settings(void) {
 			.payload.client_settings.num_local_players = (uint8_t)count,
 			.payload.client_settings.no_damage = no_damage,
 		};
-		/* same naming as the network handshake: Name, Name_2, ... */
-		if(i == 0)
-			snprintf(call.payload.client_settings.name,
-					 sizeof(call.payload.client_settings.name), "%.16s", base);
-		else
-			snprintf(call.payload.client_settings.name,
-					 sizeof(call.payload.client_settings.name), "%.14s_%c",
-					 base, (char)('1' + i));
+		/* same naming as the network handshake */
+		snprintf(call.payload.client_settings.name,
+				 sizeof(call.payload.client_settings.name), "%s",
+				 i < 4 ? names[i] : "Player");
 		if(!svin_rpc_try_send(&call))
 			return; /* retry everything next frame */
 	}
@@ -1160,7 +1162,7 @@ static void clin_send_settings(void) {
 	last_vd = vd;
 	last_count = count;
 	last_no_damage = no_damage;
-	snprintf(last_name, sizeof(last_name), "%s", base);
+	memcpy(last_names, names, sizeof(last_names));
 }
 
 void clin_update() {

@@ -165,6 +165,26 @@ const char* identity_secret(void) {
 	return secret;
 }
 
+const char* identity_local_profile(int index) {
+	if(index < 0 || index >= 4 || !gstate.settings.profile_id[index][0])
+		return NULL;
+	return gstate.settings.profile_id[index];
+}
+
+void identity_local_name(int index, char* out, size_t size) {
+	if(identity_local_profile(index) && gstate.settings.profile_name[index][0]) {
+		snprintf(out, size, "%.16s", gstate.settings.profile_name[index]);
+		return;
+	}
+	/* guest: the settings name, split-screen partners get a suffix */
+	char base[17];
+	identity_player_name(base, sizeof(base));
+	if(index <= 0)
+		snprintf(out, size, "%.16s", base);
+	else
+		snprintf(out, size, "%.14s_%c", base, (char)('1' + index));
+}
+
 void identity_player_name(char* out, size_t size) {
 	const char* base = gstate.settings.player_name[0]
 		? gstate.settings.player_name

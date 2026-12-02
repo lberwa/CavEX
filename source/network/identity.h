@@ -45,5 +45,10 @@ void identity_player_key(int index, char* out, size_t size);
 const char* identity_profile(void);
 /* multiplayer name of player 0 (settings name, "-profile" appended), max 16 */
 void identity_player_name(char* out, size_t size);
+/* account player id picked for local slot index, NULL for a guest */
+const char* identity_local_profile(int index);
+/* name of local slot index: the picked account player's name, or for a
+ * guest the settings name ("Name", "Name_2", ...) */
+void identity_local_name(int index, char* out, size_t size);
 
 #endif

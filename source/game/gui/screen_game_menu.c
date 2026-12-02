@@ -25,6 +25,7 @@
 #include "../../stack.h"
 #include "../../util.h"
 #include "../game_state.h"
+#include "../../network/identity.h"
 #include "../../network/net_client.h"
 #include "../../network/net_world.h"
 #include "../../network/net_host.h"
@@ -107,17 +108,9 @@ static void render_player_list(int width) {
 	char line[40];
 	int count = 0;
 
-	const char* base = gstate.settings.player_name[0]
-		? gstate.settings.player_name
-		: "Player";
 	char names[64][20];
-	for(int i = 0; i < splitscreen_player_count() && count < 64; i++) {
-		if(i == 0)
-			snprintf(names[count++], sizeof(names[0]), "%.16s", base);
-		else
-			snprintf(names[count++], sizeof(names[0]), "%.14s_%c", base,
-					 (char)('1' + i));
-	}
+	for(int i = 0; i < splitscreen_player_count() && count < 64; i++)
+		identity_local_name(i, names[count++], sizeof(names[0]));
 	dict_entity_it_t it;
 	for(dict_entity_it(it, gstate.entities);
 		!dict_entity_end_p(it) && count < 64; dict_entity_next(it)) {

@@ -228,6 +228,19 @@ void settings_init() {
 			snprintf(gstate.settings.lobby_server,
 					 sizeof(gstate.settings.lobby_server), "%s",
 					 json_object_dotget_string(root, "settings.lobby_server"));
+		for(int i = 0; i < 4; i++) {
+			char key[48];
+			snprintf(key, sizeof(key), "settings.profile_%d_id", i);
+			const char* id = json_object_dotget_string(root, key);
+			snprintf(key, sizeof(key), "settings.profile_%d_name", i);
+			const char* name = json_object_dotget_string(root, key);
+			if(id && name) {
+				snprintf(gstate.settings.profile_id[i],
+						 sizeof(gstate.settings.profile_id[i]), "%s", id);
+				snprintf(gstate.settings.profile_name[i],
+						 sizeof(gstate.settings.profile_name[i]), "%s", name);
+			}
+		}
 	}
 
 	/* first start: give this console a (most likely) unique multiplayer
@@ -262,5 +275,12 @@ void config_save_settings(struct config* c) {
 	json_object_dotset_boolean(root, "settings.creative_all_items", gstate.settings.creative_all_items);
 	json_object_dotset_string(root, "settings.player_name", gstate.settings.player_name);
 	json_object_dotset_string(root, "settings.lobby_server", gstate.settings.lobby_server);
+	for(int i = 0; i < 4; i++) {
+		char key[48];
+		snprintf(key, sizeof(key), "settings.profile_%d_id", i);
+		json_object_dotset_string(root, key, gstate.settings.profile_id[i]);
+		snprintf(key, sizeof(key), "settings.profile_%d_name", i);
+		json_object_dotset_string(root, key, gstate.settings.profile_name[i]);
+	}
 	json_serialize_to_file_pretty(c->root, c->filename);
 }

@@ -24,8 +24,12 @@
  * Same frame format as the game protocol (u32 length | u8 type | payload),
  * message types >= 64 so they can never be confused with game frames.
  *
- * Control connection: login, name search, friend requests, friend list with
- * presence, host announcements, join requests.
+ * Model: an account (made on the web site) has several players; friendships
+ * are between accounts (also made on the site). A device (console id +
+ * secret) links accounts with a short code entered on the site, then
+ * activates the players its local users picked. Friends of a player = the
+ * other players of its own account + all players of befriended accounts.
+ *
  * Relay: the lobby hands out a session number; host and friend each open a
  * new connection and send LMSG_RELAY_ATTACH. Once both are there the lobby
  * forwards the raw bytes, which are the normal game protocol. */
@@ -37,31 +41,34 @@
 
 #define LOBBY_DEFAULT_HOST "cavexplorer.duckdns.org"
 #define LOBBY_DEFAULT_PORT 25580
-#define LOBBY_PROTO_VERSION 1
+#define LOBBY_PROTO_VERSION 2
 #define LOBBY_MAX_LIST 64
-#define LOBBY_ID_LEN 16
-#define LOBBY_NAME_LEN 16
+#define LOBBY_ID_LEN 16          /* console, account and player ids: hex */
+#define LOBBY_NAME_LEN 16        /* player name */
+#define LOBBY_ACCOUNT_NAME_LEN 24
+#define LOBBY_MAX_ACCOUNTS 8     /* linked to one device */
+#define LOBBY_MAX_PLAYERS 8      /* per account */
+#define LOBBY_MAX_ACTIVE 4       /* local players of one device */
+#define LOBBY_CODE_LEN 7         /* "K7Q-4MZ" */
 
 enum lobby_msg {
-	LMSG_LOGIN = 64,      /* c->l */
-	LMSG_LOGIN_OK,        /* l->c */
-	LMSG_LOGIN_FAIL,      /* l->c: reason */
-	LMSG_SET_NAME,        /* c->l */
-	LMSG_SEARCH,          /* c->l: query */
-	LMSG_SEARCH_RESULT,   /* l->c: players */
-	LMSG_FRIEND_REQUEST,  /* c->l: id */
-	LMSG_FRIEND_RESPOND,  /* c->l: id + accept */
-	LMSG_FRIEND_REMOVE,   /* c->l: id */
-	LMSG_FRIENDS,         /* l->c: friends with presence (pushed) */
-	LMSG_REQUESTS,        /* l->c: incoming requests (pushed) */
-	LMSG_HOST_START,      /* c->l: world name, players, game protocol */
-	LMSG_HOST_STOP,       /* c->l */
-	LMSG_JOIN,            /* c->l: host id */
-	LMSG_JOIN_SESSION,    /* l->c: session for the relay */
-	LMSG_JOIN_FAIL,       /* l->c: reason */
-	LMSG_RELAY_OPEN,      /* l->host: a friend wants in, attach session */
-	LMSG_RELAY_ATTACH,    /* new connection: session + role + credentials */
-	LMSG_NOTICE,          /* l->c: text for the user */
+	LMSG_LOGIN = 64,     /* c->l: version, device id, secret */
+	LMSG_LOGIN_OK,       /* l->c */
+	LMSG_LOGIN_FAIL,     /* l->c: reason */
+	LMSG_ACCOUNTS,       /* l->c: linked accounts with their players */
+	LMSG_LINK_START,     /* c->l: ask for a link code */
+	LMSG_LINK_CODE,      /* l->c: code, seconds valid */
+	LMSG_UNLINK,         /* c->l: account id */
+	LMSG_ACTIVATE,       /* c->l: player ids of the local users */
+	LMSG_FRIENDS,        /* l->c: for player id + its friends (pushed) */
+	LMSG_HOST_START,     /* c->l: host player, world, players, protocol */
+	LMSG_HOST_STOP,      /* c->l */
+	LMSG_JOIN,           /* c->l: joining player id, host player id */
+	LMSG_JOIN_SESSION,   /* l->c: session for the relay, host name */
+	LMSG_JOIN_FAIL,      /* l->c: reason */
+	LMSG_RELAY_OPEN,     /* l->host: a friend wants in: session, name */
+	LMSG_RELAY_ATTACH,   /* new connection: session + role + credentials */
+	LMSG_NOTICE,         /* l->c: text for the user */
 };
 
 enum lobby_role {
@@ -69,9 +76,11 @@ enum lobby_role {
 	LOBBY_ROLE_CLIENT = 1,
 };
 
+/* a friend player as seen by one of our players */
 struct lobby_player {
 	char id[LOBBY_ID_LEN + 1];
 	char name[LOBBY_NAME_LEN + 1];
+	char account[LOBBY_ACCOUNT_NAME_LEN + 1];
 	bool online;
 	bool hosting;
 	char world[48];
@@ -84,33 +93,65 @@ struct lobby_list {
 	struct lobby_player entries[LOBBY_MAX_LIST];
 };
 
+struct lobby_profile {
+	char id[LOBBY_ID_LEN + 1];
+	char name[LOBBY_NAME_LEN + 1];
+};
+
+struct lobby_account {
+	char id[LOBBY_ID_LEN + 1];
+	char name[LOBBY_ACCOUNT_NAME_LEN + 1];
+	uint8_t player_count;
+	struct lobby_profile players[LOBBY_MAX_PLAYERS];
+};
+
+struct lobby_accounts {
+	uint8_t count;
+	struct lobby_account entries[LOBBY_MAX_ACCOUNTS];
+};
+
 /* --- writers: payload only, wrap in proto_frame_begin/end --- */
-void lobby_write_login(struct wire_buf* b, const char* id, const char* secret,
-					   const char* name);
+void lobby_write_login(struct wire_buf* b, const char* device_id,
+					   const char* secret);
 void lobby_write_text(struct wire_buf* b, const char* text);
 void lobby_write_id(struct wire_buf* b, const char* id);
-void lobby_write_respond(struct wire_buf* b, const char* id, bool accept);
-void lobby_write_list(struct wire_buf* b, const struct lobby_list* list);
-void lobby_write_host_start(struct wire_buf* b, const char* world,
-							uint16_t players, uint16_t game_version);
+void lobby_write_accounts(struct wire_buf* b, const struct lobby_accounts* a);
+void lobby_write_link_code(struct wire_buf* b, const char* code,
+						   uint16_t seconds);
+void lobby_write_activate(struct wire_buf* b, int count,
+						  const char ids[][LOBBY_ID_LEN + 1]);
+void lobby_write_friends(struct wire_buf* b, const char* for_player,
+						 const struct lobby_list* list);
+void lobby_write_host_start(struct wire_buf* b, const char* host_player,
+							const char* world, uint16_t players,
+							uint16_t game_version);
+void lobby_write_join(struct wire_buf* b, const char* player,
+					  const char* host_player);
 void lobby_write_session(struct wire_buf* b, uint32_t session,
 						 const char* other_name);
 void lobby_write_attach(struct wire_buf* b, uint32_t session,
-						enum lobby_role role, const char* id,
+						enum lobby_role role, const char* device_id,
 						const char* secret);
 
 /* --- readers: false on malformed data --- */
-bool lobby_read_login(struct wire_reader* r, uint16_t* version, char* id,
-					  char* secret, char* name);
+bool lobby_read_login(struct wire_reader* r, uint16_t* version,
+					  char* device_id, char* secret);
 bool lobby_read_text(struct wire_reader* r, char* out, size_t size);
 bool lobby_read_id(struct wire_reader* r, char* id);
-bool lobby_read_respond(struct wire_reader* r, char* id, bool* accept);
-bool lobby_read_list(struct wire_reader* r, struct lobby_list* list);
-bool lobby_read_host_start(struct wire_reader* r, char* world, size_t size,
-						   uint16_t* players, uint16_t* game_version);
+bool lobby_read_accounts(struct wire_reader* r, struct lobby_accounts* a);
+bool lobby_read_link_code(struct wire_reader* r, char* code, size_t size,
+						  uint16_t* seconds);
+bool lobby_read_activate(struct wire_reader* r, int* count,
+						 char ids[][LOBBY_ID_LEN + 1]);
+bool lobby_read_friends(struct wire_reader* r, char* for_player,
+						struct lobby_list* list);
+bool lobby_read_host_start(struct wire_reader* r, char* host_player,
+						   char* world, size_t size, uint16_t* players,
+						   uint16_t* game_version);
+bool lobby_read_join(struct wire_reader* r, char* player, char* host_player);
 bool lobby_read_session(struct wire_reader* r, uint32_t* session,
 						char* other_name, size_t size);
 bool lobby_read_attach(struct wire_reader* r, uint32_t* session,
-					   enum lobby_role* role, char* id, char* secret);
+					   enum lobby_role* role, char* device_id, char* secret);
 
 #endif

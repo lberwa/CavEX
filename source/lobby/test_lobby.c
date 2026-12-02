@@ -17,9 +17,10 @@
 	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-/* Lobby service test: two simulated consoles go through login, search,
- * friend request/accept, hosting, joining through the relay (data both
- * ways), a wrong secret and a lobby restart (persistence). */
+/* Lobby service test: accounts and players made through admin commands,
+ * two devices link accounts by code, activate players, see each other
+ * online and hosting, join through the relay (data both ways), a stranger
+ * is refused, unlink, wrong secret, and a restart (persistence). */
 
 #include <pthread.h>
 #include <stdio.h>
@@ -59,10 +60,15 @@ static uint32_t now_ms(void) {
 
 static volatile sig_atomic_t lobby_stop = 0;
 static pthread_t lobby_thread;
+static int admin_pipe[2];
 
 static void* lobby_main(void* arg) {
 	(void)arg;
-	struct lobby_config cfg = {.port = PORT, .data_file = DATA, .quiet = true};
+	/* LOBBY_VERBOSE=1 shows the lobby's log */
+	struct lobby_config cfg = {.port = PORT,
+							   .data_file = DATA,
+							   .quiet = !getenv("LOBBY_VERBOSE"),
+							   .admin_fd = admin_pipe[0]};
 	lobby_run(&cfg, &lobby_stop);
 	return NULL;
 }
@@ -78,25 +84,32 @@ static void lobby_shutdown(void) {
 	pthread_join(lobby_thread, NULL);
 }
 
-/* ----------------------------------------------------------- a console */
+static void admin(const char* line) {
+	char buf[128];
+	int n = snprintf(buf, sizeof(buf), "%s\n", line);
+	if(write(admin_pipe[1], buf, (size_t)n) != n)
+		printf("admin write failed\n");
+	usleep(30 * 1000);
+}
 
-struct console {
+/* ----------------------------------------------------------- a device */
+
+struct device {
 	struct net_conn c;
 	const char* id;
 	const char* secret;
-	struct lobby_list friends, requests, search;
-	bool got_friends, got_requests, got_search;
+	struct lobby_accounts accounts;
+	bool got_accounts;
+	char friends_for[LOBBY_ID_LEN + 1];
+	struct lobby_list friends; /* last FRIENDS push */
+	char code[LOBBY_CODE_LEN + 1];
 	char last_notice[96];
+	char join_fail[96];
 	uint32_t session;
 	bool got_session, got_relay_open, login_ok, login_fail;
 };
 
-static void con_send(struct console* k, enum lobby_msg type) {
-	(void)k;
-	(void)type;
-}
-
-static bool con_open(struct console* k, const char* id, const char* secret) {
+static bool dev_open(struct device* k, const char* id, const char* secret) {
 	memset(k, 0, sizeof(*k));
 	k->id = id;
 	k->secret = secret;
@@ -104,17 +117,14 @@ static bool con_open(struct console* k, const char* id, const char* secret) {
 	if(fd < 0)
 		return false;
 	net_conn_init(&k->c, fd, now_ms());
+	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_LOGIN);
+	lobby_write_login(&k->c.out, id, secret);
+	net_conn_end(&k->c, f);
 	return true;
 }
 
-static void con_login(struct console* k, const char* name) {
-	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_LOGIN);
-	lobby_write_login(&k->c.out, k->id, k->secret, name);
-	net_conn_end(&k->c, f);
-}
-
 /* pump and process frames for up to ms milliseconds */
-static void con_run(struct console* k, uint32_t ms) {
+static void dev_run(struct device* k, uint32_t ms) {
 	uint32_t start = now_ms();
 	do {
 		/* frames received together with the close are still processed */
@@ -125,17 +135,21 @@ static void con_run(struct console* k, uint32_t ms) {
 			switch(type) {
 				case LMSG_LOGIN_OK: k->login_ok = true; break;
 				case LMSG_LOGIN_FAIL: k->login_fail = true; break;
+				case LMSG_ACCOUNTS:
+					k->got_accounts = lobby_read_accounts(&r, &k->accounts);
+					break;
+				case LMSG_LINK_CODE: {
+					uint16_t s;
+					lobby_read_link_code(&r, k->code, sizeof(k->code), &s);
+				} break;
 				case LMSG_FRIENDS:
-					k->got_friends = lobby_read_list(&r, &k->friends);
-					break;
-				case LMSG_REQUESTS:
-					k->got_requests = lobby_read_list(&r, &k->requests);
-					break;
-				case LMSG_SEARCH_RESULT:
-					k->got_search = lobby_read_list(&r, &k->search);
+					lobby_read_friends(&r, k->friends_for, &k->friends);
 					break;
 				case LMSG_NOTICE:
 					lobby_read_text(&r, k->last_notice, sizeof(k->last_notice));
+					break;
+				case LMSG_JOIN_FAIL:
+					lobby_read_text(&r, k->join_fail, sizeof(k->join_fail));
 					break;
 				case LMSG_JOIN_SESSION: {
 					char n[32];
@@ -163,23 +177,56 @@ static void con_run(struct console* k, uint32_t ms) {
 	} while(now_ms() - start < ms);
 }
 
-static void con_text(struct console* k, enum lobby_msg type, const char* text) {
+static void dev_empty(struct device* k, enum lobby_msg type) {
 	size_t f = net_conn_begin(&k->c, (enum proto_msg)type);
-	lobby_write_text(&k->c.out, text);
 	net_conn_end(&k->c, f);
 }
 
-static const struct lobby_player* find_in(const struct lobby_list* l,
-										  const char* id) {
-	for(int i = 0; i < l->count; i++)
-		if(!strcmp(l->entries[i].id, id))
-			return l->entries + i;
+static void dev_activate(struct device* k, int count,
+						 const char ids[][LOBBY_ID_LEN + 1]) {
+	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_ACTIVATE);
+	lobby_write_activate(&k->c.out, count, ids);
+	net_conn_end(&k->c, f);
+}
+
+static void dev_join(struct device* k, const char* me, const char* host) {
+	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_JOIN);
+	lobby_write_join(&k->c.out, me, host);
+	net_conn_end(&k->c, f);
+}
+
+/* link this device to an account through a fresh code */
+static void dev_link(struct device* k, const char* account) {
+	k->code[0] = 0;
+	dev_empty(k, LMSG_LINK_START);
+	dev_run(k, 100);
+	char cmd[64];
+	snprintf(cmd, sizeof(cmd), "link %s %s", k->code, account);
+	admin(cmd);
+	dev_run(k, 100);
+}
+
+static const struct lobby_profile* profile_named(const struct device* k,
+												  const char* name) {
+	for(int a = 0; a < k->accounts.count; a++)
+		for(int p = 0; p < k->accounts.entries[a].player_count; p++)
+			if(!strcmp(k->accounts.entries[a].players[p].name, name))
+				return &k->accounts.entries[a].players[p];
+	return NULL;
+}
+
+static const struct lobby_player* friend_named(const struct device* k,
+											   const char* name) {
+	for(int i = 0; i < k->friends.count; i++)
+		if(!strcmp(k->friends.entries[i].name, name))
+			return k->friends.entries + i;
 	return NULL;
 }
 
 /* raw relay end */
-static bool relay_open(struct net_conn* c, uint32_t session, enum lobby_role role,
-					   const char* id, const char* secret) {
+static bool relay_open(struct net_conn* c, uint32_t session,
+					   enum lobby_role role, const char* id,
+					   const char* secret) {
 	int fd = nsock_connect("127.0.0.1", PORT);
 	if(fd < 0)
 		return false;
@@ -214,62 +261,96 @@ int main(void) {
 	const char* secA = "0123456789abcdef0123456789abcdef";
 	const char* idB = "bbbbbbbbbbbbbbbb";
 	const char* secB = "fedcba9876543210fedcba9876543210";
-	(void)con_send;
+	const char* idC = "cccccccccccccccc";
+	const char* secC = "00112233445566778899aabbccddeeff";
 	remove(DATA);
+	if(pipe(admin_pipe)) {
+		printf("pipe failed\n");
+		return 1;
+	}
 	lobby_start();
 
-	struct console A, B;
-	CHECK(con_open(&A, idA, secA) && con_open(&B, idB, secB), "connect");
-	con_login(&A, "Alice");
-	con_login(&B, "Bob");
-	con_run(&A, 150);
-	con_run(&B, 150);
-	CHECK(A.login_ok && B.login_ok, "login");
+	/* the site creates accounts, players and a friendship */
+	admin("account alice");
+	admin("account bob");
+	admin("account carol");
+	admin("player alice Alice");
+	admin("player alice Alicia");
+	admin("player bob Bob");
+	admin("player carol Carl");
+	admin("friend alice bob");
 
-	/* search */
-	con_text(&A, LMSG_SEARCH, "bo");
-	con_run(&A, 150);
-	CHECK(A.got_search && find_in(&A.search, idB) && A.search.count == 1
-			  && !A.search.entries[0].online,
-		  "search finds Bob, presence hidden");
+	struct device A, B, C;
+	CHECK(dev_open(&A, idA, secA) && dev_open(&B, idB, secB)
+			  && dev_open(&C, idC, secC),
+		  "connect");
+	dev_run(&A, 150);
+	dev_run(&B, 150);
+	dev_run(&C, 150);
+	CHECK(A.login_ok && B.login_ok && C.login_ok, "login");
+	CHECK(A.got_accounts && A.accounts.count == 0, "no accounts yet");
 
-	/* request + accept */
-	size_t f = net_conn_begin(&A.c, (enum proto_msg)LMSG_FRIEND_REQUEST);
-	lobby_write_id(&A.c.out, idB);
-	net_conn_end(&A.c, f);
-	con_run(&A, 100);
-	con_run(&B, 150);
-	CHECK(find_in(&B.requests, idA), "Bob got Alice's request");
-	CHECK(!strcmp(B.last_notice, "Friend request from Alice"),
-		  "notice: '%s'", B.last_notice);
+	/* linking by code */
+	dev_link(&A, "alice");
+	CHECK(strlen(A.code) == LOBBY_CODE_LEN && A.code[3] == '-', "code '%s'",
+		  A.code);
+	CHECK(A.accounts.count == 1 && A.accounts.entries[0].player_count == 2
+			  && !strcmp(A.accounts.entries[0].name, "alice"),
+		  "alice linked (%d accounts)", A.accounts.count);
+	CHECK(!strcmp(A.last_notice, "Account alice linked"), "notice '%s'",
+		  A.last_notice);
+	dev_link(&B, "bob");
+	dev_link(&C, "carol");
+	CHECK(B.accounts.count == 1 && C.accounts.count == 1, "bob, carol linked");
 
-	f = net_conn_begin(&B.c, (enum proto_msg)LMSG_FRIEND_RESPOND);
-	lobby_write_respond(&B.c.out, idA, true);
-	net_conn_end(&B.c, f);
-	con_run(&B, 150);
-	con_run(&A, 150);
-	const struct lobby_player* pa = find_in(&A.friends, idB);
-	const struct lobby_player* pb = find_in(&B.friends, idA);
-	CHECK(pa && pa->online && pb && pb->online && B.requests.count == 0,
-		  "friends both ways, online");
+	const struct lobby_profile* alice = profile_named(&A, "Alice");
+	const struct lobby_profile* bob = profile_named(&B, "Bob");
+	const struct lobby_profile* carl = profile_named(&C, "Carl");
+	CHECK(alice && bob && carl, "profiles");
+	if(!alice || !bob || !carl)
+		return 1;
+	char a_id[1][LOBBY_ID_LEN + 1], b_id[1][LOBBY_ID_LEN + 1],
+		c_id[1][LOBBY_ID_LEN + 1];
+	snprintf(a_id[0], sizeof(a_id[0]), "%s", alice->id);
+	snprintf(b_id[0], sizeof(b_id[0]), "%s", bob->id);
+	snprintf(c_id[0], sizeof(c_id[0]), "%s", carl->id);
+
+	/* activation: presence */
+	dev_activate(&A, 1, (const char(*)[LOBBY_ID_LEN + 1])a_id);
+	dev_activate(&B, 1, (const char(*)[LOBBY_ID_LEN + 1])b_id);
+	dev_activate(&C, 1, (const char(*)[LOBBY_ID_LEN + 1])c_id);
+	dev_run(&B, 100);
+	dev_run(&C, 100);
+	dev_run(&A, 150);
+	const struct lobby_player* fb = friend_named(&A, "Bob");
+	const struct lobby_player* fa2 = friend_named(&A, "Alicia");
+	CHECK(!strcmp(A.friends_for, alice->id) && fb && fb->online
+			  && !strcmp(fb->account, "bob") && fa2 && !fa2->online
+			  && !friend_named(&A, "Carl"),
+		  "Alice sees Bob online, Alicia offline, not Carl (%d)",
+		  A.friends.count);
 
 	/* hosting */
-	f = net_conn_begin(&B.c, (enum proto_msg)LMSG_HOST_START);
-	lobby_write_host_start(&B.c.out, "Bob World", 1, PROTO_VERSION);
+	size_t f = net_conn_begin(&B.c, (enum proto_msg)LMSG_HOST_START);
+	lobby_write_host_start(&B.c.out, bob->id, "Bob World", 1, PROTO_VERSION);
 	net_conn_end(&B.c, f);
-	con_run(&B, 100);
-	con_run(&A, 150);
-	pa = find_in(&A.friends, idB);
-	CHECK(pa && pa->hosting && !strcmp(pa->world, "Bob World")
-			  && pa->game_version == PROTO_VERSION,
+	dev_run(&B, 100);
+	dev_run(&A, 150);
+	fb = friend_named(&A, "Bob");
+	CHECK(fb && fb->hosting && !strcmp(fb->world, "Bob World")
+			  && fb->game_version == PROTO_VERSION,
 		  "Alice sees Bob hosting");
 
+	/* a stranger may not join */
+	dev_join(&C, carl->id, bob->id);
+	dev_run(&C, 150);
+	CHECK(!strcmp(C.join_fail, "Not a friend"), "stranger refused: '%s'",
+		  C.join_fail);
+
 	/* join through the relay */
-	f = net_conn_begin(&A.c, (enum proto_msg)LMSG_JOIN);
-	lobby_write_id(&A.c.out, idB);
-	net_conn_end(&A.c, f);
-	con_run(&A, 150);
-	con_run(&B, 150);
+	dev_join(&A, alice->id, bob->id);
+	dev_run(&A, 150);
+	dev_run(&B, 150);
 	CHECK(A.got_session && B.got_relay_open && A.session == B.session,
 		  "relay session handed out");
 
@@ -277,7 +358,6 @@ int main(void) {
 	CHECK(relay_open(&ra, A.session, LOBBY_ROLE_CLIENT, idA, secA)
 			  && relay_open(&rb, B.session, LOBBY_ROLE_HOST, idB, secB),
 		  "relay connect");
-	/* the client talks right away; the lobby buffers until the host is in */
 	const char* hello = "hello through the relay";
 	wire_bytes(&ra.out, hello, strlen(hello));
 	uint8_t buf[64];
@@ -286,7 +366,6 @@ int main(void) {
 	CHECK(got == strlen(hello) && !memcmp(buf, hello, got),
 		  "client -> host bytes (%zu)", got);
 
-	/* bulk host -> client (like a chunk burst) */
 	size_t big = 600 * 1024;
 	uint8_t* data = malloc(big);
 	uint8_t* recv_buf = malloc(big);
@@ -304,7 +383,6 @@ int main(void) {
 	free(data);
 	free(recv_buf);
 
-	/* closing one end closes the other */
 	net_conn_close(&rb);
 	start = now_ms();
 	bool closed = false;
@@ -315,38 +393,41 @@ int main(void) {
 	CHECK(closed, "relay end closed with its peer");
 	net_conn_close(&ra);
 
-	/* wrong secret for an existing id */
-	struct console X;
-	con_open(&X, idA, "00000000000000000000000000000000");
-	con_login(&X, "Mallory");
-	con_run(&X, 200);
+	/* wrong secret for an existing device */
+	struct device X;
+	dev_open(&X, idA, "00000000000000000000000000000000");
+	dev_run(&X, 200);
 	CHECK(X.login_fail && !X.login_ok, "wrong secret rejected");
 	net_conn_close(&X.c);
 
 	/* Bob goes offline -> Alice sees it */
 	net_conn_close(&B.c);
-	con_run(&A, 200);
-	pa = find_in(&A.friends, idB);
-	CHECK(pa && !pa->online && !pa->hosting, "Bob offline");
-	net_conn_close(&A.c);
+	dev_run(&A, 200);
+	fb = friend_named(&A, "Bob");
+	CHECK(fb && !fb->online && !fb->hosting, "Bob offline");
 
-	/* restart: friendship survives */
+	/* unlink: the account and its friends are gone from this device */
+	size_t uf = net_conn_begin(&A.c, (enum proto_msg)LMSG_UNLINK);
+	lobby_write_id(&A.c.out, A.accounts.entries[0].id);
+	net_conn_end(&A.c, uf);
+	dev_run(&A, 150);
+	CHECK(A.accounts.count == 0, "unlinked");
+	net_conn_close(&A.c);
+	net_conn_close(&C.c);
+
+	/* restart: links, accounts and friendships survive */
 	lobby_shutdown();
 	lobby_start();
-	con_open(&A, idA, secA);
-	con_login(&A, "Alice");
-	con_run(&A, 200);
-	pa = find_in(&A.friends, idB);
-	CHECK(A.login_ok && pa && !strcmp(pa->name, "Bob"),
-		  "friendship persisted over restart");
-
-	/* remove the friend */
-	f = net_conn_begin(&A.c, (enum proto_msg)LMSG_FRIEND_REMOVE);
-	lobby_write_id(&A.c.out, idB);
-	net_conn_end(&A.c, f);
-	con_run(&A, 200);
-	CHECK(A.friends.count == 0, "friend removed");
-	net_conn_close(&A.c);
+	dev_open(&B, idB, secB);
+	dev_run(&B, 150);
+	CHECK(B.login_ok && B.accounts.count == 1
+			  && B.accounts.entries[0].player_count == 1,
+		  "bob's link persisted over restart");
+	dev_activate(&B, 1, (const char(*)[LOBBY_ID_LEN + 1])b_id);
+	dev_run(&B, 150);
+	CHECK(friend_named(&B, "Alice") && friend_named(&B, "Alicia"),
+		  "friendship persisted over restart (%d)", B.friends.count);
+	net_conn_close(&B.c);
 
 	lobby_shutdown();
 	remove(DATA);

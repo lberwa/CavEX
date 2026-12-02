@@ -208,6 +208,8 @@ set(CAVEX_SOURCES
 				source/game/gui/screen_select_world.c
 				source/game/gui/screen_network_worlds.c
 				source/game/gui/screen_friends.c
+				source/game/gui/screen_accounts.c
+				source/game/gui/screen_profiles.c
 				source/game/gui/screen_new_world.c
 				source/game/gui/screen_inventory.c
 				source/game/gui/screen_iron_chest.c

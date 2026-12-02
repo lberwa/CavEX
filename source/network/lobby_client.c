@@ -37,33 +37,34 @@
 #define LOBBYC_RETRY_MS 15000u
 /* the lobby said no (id taken, old game): do not hammer it */
 #define LOBBYC_RETRY_REJECTED_MS 300000u
+#define ACCOUNTS_KEY "lobby_accounts"
 
 /* main thread -> network thread */
 enum lobby_cmd_type {
-	CMD_SEARCH,
-	CMD_REQUEST,
-	CMD_RESPOND,
-	CMD_REMOVE,
-	CMD_SET_NAME,
-	CMD_HOST_START, /* arg = world, players */
+	CMD_LINK_START,
+	CMD_UNLINK,     /* arg = account id */
+	CMD_ACTIVATE,   /* ids */
+	CMD_HOST_START, /* arg = host player, world, players */
 	CMD_HOST_STOP,
-	CMD_JOIN, /* arg = host id */
+	CMD_JOIN,       /* arg = joining player, arg2 = host player */
 };
 
 struct lobby_cmd {
 	enum lobby_cmd_type type;
-	char arg[48];
-	bool accept;
+	char arg[LOBBY_ID_LEN + 1];
+	char arg2[48];
 	uint16_t players;
+	int count;
+	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
 };
 
 /* network thread -> main thread */
 enum lobby_event_type {
 	EV_ONLINE,
 	EV_FAILED, /* text = reason, rejected = do not retry soon */
-	EV_FRIENDS,
-	EV_REQUESTS,
-	EV_SEARCH,
+	EV_ACCOUNTS,
+	EV_FRIENDS, /* id = for which player */
+	EV_LINK_CODE,
 	EV_NOTICE,
 	EV_JOIN_SESSION, /* session, text = host name */
 	EV_JOIN_FAIL,    /* text = reason */
@@ -73,8 +74,11 @@ struct lobby_event {
 	enum lobby_event_type type;
 	bool rejected;
 	uint32_t session;
+	uint16_t seconds;
+	char id[LOBBY_ID_LEN + 1];
 	char text[96];
 	struct lobby_list list;
+	struct lobby_accounts accounts;
 };
 
 static struct thread net_thread;
@@ -91,21 +95,33 @@ static char t_host[64];
 static uint16_t t_port;
 static char t_id[IDENTITY_ID_LEN + 1];
 static char t_secret[IDENTITY_SECRET_LEN + 1];
-static char t_name[LOBBY_NAME_LEN + 1];
 
 /* main thread state */
 static enum lobby_client_state state = LOBBYC_OFF;
 static char status[96] = "Offline";
-static struct lobby_list friends, requests, search_results;
+static struct lobby_accounts accounts;
+static bool accounts_loaded = false;
+/* friends per active player */
+static struct {
+	char player[LOBBY_ID_LEN + 1];
+	struct lobby_list list;
+} friends_of[LOBBY_MAX_ACTIVE];
+static struct lobby_list friends_all;
+static struct lobby_list empty_list;
+static uint32_t friends_all_version = (uint32_t)-1;
 static uint32_t version = 0;
 static char notice[96];
+static char link_code[LOBBY_CODE_LEN + 1];
+static uint32_t link_code_until_ms;
 static ptime_t t0;
 static bool t0_set = false;
 static uint32_t next_try_ms = 0;
 static char active_server[64];
-static char sent_name[LOBBY_NAME_LEN + 1];
-/* what the lobby currently knows about our hosting */
+/* what the lobby currently knows */
+static int sent_active_count = -1;
+static char sent_active[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
 static bool host_announced = false;
+static char host_announced_player[LOBBY_ID_LEN + 1];
 static char host_announced_world[48];
 static uint16_t host_announced_players;
 /* join: 0 nothing / waiting, 1 session ready, -1 failed */
@@ -124,64 +140,47 @@ static uint32_t now_ms(void) {
 
 /* ---------------------------------------------------- network thread */
 
-static void post_session(enum lobby_event_type type, const char* text,
-						 uint32_t session) {
-	struct lobby_event* e = malloc(sizeof(*e));
-	if(!e)
-		return;
-	e->type = type;
-	e->rejected = false;
-	e->session = session;
-	snprintf(e->text, sizeof(e->text), "%s", text ? text : "");
-	e->list.count = 0;
-	if(!tchannel_send(&ev_q, e, false))
+static struct lobby_event* new_event(enum lobby_event_type type) {
+	struct lobby_event* e = calloc(1, sizeof(*e));
+	if(e)
+		e->type = type;
+	return e;
+}
+
+static void post(struct lobby_event* e) {
+	/* never block the network thread on a slow game */
+	if(e && !tchannel_send(&ev_q, e, false))
 		free(e);
 }
 
-static void post(enum lobby_event_type type, const char* text, bool rejected,
-				 const struct lobby_list* list) {
-	struct lobby_event* e = malloc(sizeof(*e));
+static void post_text(enum lobby_event_type type, const char* text,
+					  bool rejected) {
+	struct lobby_event* e = new_event(type);
 	if(!e)
 		return;
-	e->type = type;
 	e->rejected = rejected;
-	e->session = 0;
 	snprintf(e->text, sizeof(e->text), "%s", text ? text : "");
-	if(list)
-		e->list = *list;
-	else
-		e->list.count = 0;
-	/* never block the network thread on a slow game */
-	if(!tchannel_send(&ev_q, e, false))
-		free(e);
+	post(e);
 }
 
 static void send_cmd_frame(struct net_conn* c, const struct lobby_cmd* cmd) {
 	size_t f;
 	switch(cmd->type) {
-		case CMD_SEARCH:
-			f = net_conn_begin(c, (enum proto_msg)LMSG_SEARCH);
-			lobby_write_text(&c->out, cmd->arg);
+		case CMD_LINK_START:
+			f = net_conn_begin(c, (enum proto_msg)LMSG_LINK_START);
 			break;
-		case CMD_REQUEST:
-			f = net_conn_begin(c, (enum proto_msg)LMSG_FRIEND_REQUEST);
+		case CMD_UNLINK:
+			f = net_conn_begin(c, (enum proto_msg)LMSG_UNLINK);
 			lobby_write_id(&c->out, cmd->arg);
 			break;
-		case CMD_RESPOND:
-			f = net_conn_begin(c, (enum proto_msg)LMSG_FRIEND_RESPOND);
-			lobby_write_respond(&c->out, cmd->arg, cmd->accept);
-			break;
-		case CMD_REMOVE:
-			f = net_conn_begin(c, (enum proto_msg)LMSG_FRIEND_REMOVE);
-			lobby_write_id(&c->out, cmd->arg);
-			break;
-		case CMD_SET_NAME:
-			f = net_conn_begin(c, (enum proto_msg)LMSG_SET_NAME);
-			lobby_write_text(&c->out, cmd->arg);
+		case CMD_ACTIVATE:
+			f = net_conn_begin(c, (enum proto_msg)LMSG_ACTIVATE);
+			lobby_write_activate(&c->out, cmd->count,
+								 (const char(*)[LOBBY_ID_LEN + 1])cmd->ids);
 			break;
 		case CMD_HOST_START:
 			f = net_conn_begin(c, (enum proto_msg)LMSG_HOST_START);
-			lobby_write_host_start(&c->out, cmd->arg, cmd->players,
+			lobby_write_host_start(&c->out, cmd->arg, cmd->arg2, cmd->players,
 								   PROTO_VERSION);
 			break;
 		case CMD_HOST_STOP:
@@ -189,7 +188,7 @@ static void send_cmd_frame(struct net_conn* c, const struct lobby_cmd* cmd) {
 			break;
 		case CMD_JOIN:
 			f = net_conn_begin(c, (enum proto_msg)LMSG_JOIN);
-			lobby_write_id(&c->out, cmd->arg);
+			lobby_write_join(&c->out, cmd->arg, cmd->arg2);
 			break;
 		default: return;
 	}
@@ -229,45 +228,56 @@ static bool handle_frames(struct net_conn* c, bool* online, char* reason,
 	uint8_t type;
 	struct wire_reader r;
 	int res;
-	static struct lobby_list list; /* network thread only */
 	while((res = net_conn_peek(c, &type, &r)) == 1) {
 		switch(type) {
 			case LMSG_LOGIN_OK:
 				*online = true;
-				post(EV_ONLINE, NULL, false, NULL);
+				post(new_event(EV_ONLINE));
 				break;
 			case LMSG_LOGIN_FAIL:
 				lobby_read_text(&r, reason, reason_size);
 				*rejected = true;
 				net_conn_pop(c);
 				return false;
-			case LMSG_FRIENDS:
-				if(lobby_read_list(&r, &list))
-					post(EV_FRIENDS, NULL, false, &list);
-				break;
-			case LMSG_REQUESTS:
-				if(lobby_read_list(&r, &list))
-					post(EV_REQUESTS, NULL, false, &list);
-				break;
-			case LMSG_SEARCH_RESULT:
-				if(lobby_read_list(&r, &list))
-					post(EV_SEARCH, NULL, false, &list);
-				break;
+			case LMSG_ACCOUNTS: {
+				struct lobby_event* e = new_event(EV_ACCOUNTS);
+				if(e && lobby_read_accounts(&r, &e->accounts))
+					post(e);
+				else
+					free(e);
+			} break;
+			case LMSG_FRIENDS: {
+				struct lobby_event* e = new_event(EV_FRIENDS);
+				if(e && lobby_read_friends(&r, e->id, &e->list))
+					post(e);
+				else
+					free(e);
+			} break;
+			case LMSG_LINK_CODE: {
+				struct lobby_event* e = new_event(EV_LINK_CODE);
+				if(e && lobby_read_link_code(&r, e->text, sizeof(e->text),
+											 &e->seconds))
+					post(e);
+				else
+					free(e);
+			} break;
 			case LMSG_NOTICE: {
 				char text[96];
 				if(lobby_read_text(&r, text, sizeof(text)))
-					post(EV_NOTICE, text, false, NULL);
+					post_text(EV_NOTICE, text, false);
 			} break;
 			case LMSG_JOIN_SESSION: {
-				uint32_t session;
-				char name[LOBBY_NAME_LEN + 1];
-				if(lobby_read_session(&r, &session, name, sizeof(name)))
-					post_session(EV_JOIN_SESSION, name, session);
+				struct lobby_event* e = new_event(EV_JOIN_SESSION);
+				if(e && lobby_read_session(&r, &e->session, e->text,
+										   sizeof(e->text)))
+					post(e);
+				else
+					free(e);
 			} break;
 			case LMSG_JOIN_FAIL: {
 				char text[96];
 				if(lobby_read_text(&r, text, sizeof(text)))
-					post_session(EV_JOIN_FAIL, text, 0);
+					post_text(EV_JOIN_FAIL, text, false);
 			} break;
 			case LMSG_RELAY_OPEN: {
 				uint32_t session;
@@ -303,7 +313,7 @@ static void* lobby_thread_main(void* arg) {
 	if(fd < 0) {
 		char msg[96];
 		snprintf(msg, sizeof(msg), "Lobby unreachable: %s", nsock_last_error());
-		post(EV_FAILED, msg, false, NULL);
+		post_text(EV_FAILED, msg, false);
 		thread_done = true;
 		return NULL;
 	}
@@ -311,7 +321,7 @@ static void* lobby_thread_main(void* arg) {
 	struct net_conn c;
 	net_conn_init(&c, fd, T_NOW());
 	size_t f = net_conn_begin(&c, (enum proto_msg)LMSG_LOGIN);
-	lobby_write_login(&c.out, t_id, t_secret, t_name);
+	lobby_write_login(&c.out, t_id, t_secret);
 	net_conn_end(&c, f);
 
 	bool online = false, rejected = false;
@@ -343,11 +353,75 @@ static void* lobby_thread_main(void* arg) {
 	if(thread_run) {
 		if(!reason[0])
 			snprintf(reason, sizeof(reason), "Lost the lobby connection");
-		post(EV_FAILED, reason, rejected, NULL);
+		post_text(EV_FAILED, reason, rejected);
 	}
 	thread_done = true;
 	return NULL;
 #undef T_NOW
+}
+
+/* ---------------------------------------------------- accounts cache */
+
+/* the linked accounts are kept in the config, so the player selection works
+ * before the network (or the lobby) is up */
+static void accounts_store(void) {
+	if(!gstate.config_user.root || !gstate.config_user.filename[0])
+		return;
+	JSON_Value* arr = json_value_init_array();
+	for(int i = 0; i < accounts.count; i++) {
+		const struct lobby_account* a = accounts.entries + i;
+		JSON_Value* av = json_value_init_object();
+		json_object_set_string(json_object(av), "id", a->id);
+		json_object_set_string(json_object(av), "name", a->name);
+		JSON_Value* pv = json_value_init_array();
+		for(int k = 0; k < a->player_count; k++) {
+			JSON_Value* p = json_value_init_object();
+			json_object_set_string(json_object(p), "id", a->players[k].id);
+			json_object_set_string(json_object(p), "name", a->players[k].name);
+			json_array_append_value(json_array(pv), p);
+		}
+		json_object_set_value(json_object(av), "players", pv);
+		json_array_append_value(json_array(arr), av);
+	}
+	json_object_set_value(json_object(gstate.config_user.root), ACCOUNTS_KEY,
+						  arr);
+	json_serialize_to_file_pretty(gstate.config_user.root,
+								  gstate.config_user.filename);
+}
+
+static void accounts_load(void) {
+	accounts_loaded = true;
+	memset(&accounts, 0, sizeof(accounts));
+	if(!gstate.config_user.root)
+		return;
+	JSON_Array* arr = json_object_get_array(
+		json_object(gstate.config_user.root), ACCOUNTS_KEY);
+	for(size_t i = 0;
+		arr && i < json_array_get_count(arr) && accounts.count < LOBBY_MAX_ACCOUNTS;
+		i++) {
+		JSON_Object* ao = json_array_get_object(arr, i);
+		const char* id = ao ? json_object_get_string(ao, "id") : NULL;
+		const char* name = ao ? json_object_get_string(ao, "name") : NULL;
+		if(!id || !name)
+			continue;
+		struct lobby_account* a = &accounts.entries[accounts.count++];
+		snprintf(a->id, sizeof(a->id), "%s", id);
+		snprintf(a->name, sizeof(a->name), "%s", name);
+		JSON_Array* pa = json_object_get_array(ao, "players");
+		for(size_t k = 0; pa && k < json_array_get_count(pa)
+			&& a->player_count < LOBBY_MAX_PLAYERS;
+			k++) {
+			JSON_Object* po = json_array_get_object(pa, k);
+			const char* pid = po ? json_object_get_string(po, "id") : NULL;
+			const char* pname = po ? json_object_get_string(po, "name") : NULL;
+			if(!pid || !pname)
+				continue;
+			struct lobby_profile* pr = &a->players[a->player_count++];
+			snprintf(pr->id, sizeof(pr->id), "%s", pid);
+			snprintf(pr->name, sizeof(pr->name), "%s", pname);
+		}
+	}
+	version++;
 }
 
 /* ---------------------------------------------------- main thread */
@@ -356,6 +430,20 @@ static void drain_cmds(void) {
 	void* p;
 	while(tchannel_receive(&cmd_q, &p, false))
 		free(p);
+}
+
+static void queue(struct lobby_cmd* c) {
+	if(!c)
+		return;
+	if(state != LOBBYC_ONLINE || !queues_ready || !tchannel_send(&cmd_q, c, false))
+		free(c);
+}
+
+static struct lobby_cmd* new_cmd(enum lobby_cmd_type type) {
+	struct lobby_cmd* c = calloc(1, sizeof(*c));
+	if(c)
+		c->type = type;
+	return c;
 }
 
 /* "host[:port]" -> t_host / t_port; false if empty */
@@ -379,16 +467,20 @@ static const char* configured_server(void) {
 	return gstate.settings.lobby_server;
 }
 
-static void reset_lists(void) {
-	friends.count = requests.count = search_results.count = 0;
+static void reset_friends(void) {
+	memset(friends_of, 0, sizeof(friends_of));
 	version++;
+}
+
+/* the lobby forgot everything about us (new connection) */
+static void reset_sent(void) {
+	sent_active_count = -1;
+	host_announced = false;
 }
 
 static void start_thread(void) {
 	snprintf(t_id, sizeof(t_id), "%s", identity_console_id());
 	snprintf(t_secret, sizeof(t_secret), "%s", identity_secret());
-	identity_player_name(t_name, sizeof(t_name));
-	snprintf(sent_name, sizeof(sent_name), "%s", t_name);
 
 	if(!queues_ready) {
 		tchannel_init(&cmd_q, LOBBYC_QUEUE);
@@ -396,6 +488,7 @@ static void start_thread(void) {
 		queues_ready = true;
 	}
 	drain_cmds();
+	reset_sent();
 	state = LOBBYC_CONNECTING;
 	snprintf(status, sizeof(status), "Connecting to the lobby ...");
 	thread_done = false;
@@ -413,63 +506,138 @@ static void join_thread(void) {
 	thread_started = false;
 }
 
+static void join_finish(int result, const char* text, uint32_t session) {
+	if(!join_waiting)
+		return;
+	join_waiting = false;
+	join_result = result;
+	join_session = session;
+	snprintf(join_text, sizeof(join_text), "%s", text);
+}
+
 static void handle_event(struct lobby_event* e) {
 	switch(e->type) {
-		case EV_ONLINE: {
-			char tag[5];
-			lobby_tag_of(t_id, tag);
+		case EV_ONLINE:
 			state = LOBBYC_ONLINE;
-			host_announced = false; /* a new connection knows nothing yet */
-			snprintf(status, sizeof(status), "Online as %s #%s", t_name, tag);
-		} break;
+			reset_sent();
+			snprintf(status, sizeof(status), "Online");
+			break;
 		case EV_FAILED:
 			state = LOBBYC_FAILED;
 			snprintf(status, sizeof(status), "%s", e->text);
 			next_try_ms = now_ms()
 				+ (e->rejected ? LOBBYC_RETRY_REJECTED_MS : LOBBYC_RETRY_MS);
-			reset_lists();
-			host_announced = false;
-			if(join_waiting) {
-				join_waiting = false;
-				join_result = -1;
-				snprintf(join_text, sizeof(join_text), "%s", e->text);
-			}
+			reset_friends();
+			reset_sent();
+			link_code[0] = 0;
+			join_finish(-1, e->text, 0);
 			break;
-		case EV_JOIN_SESSION:
-			if(join_waiting) {
-				join_waiting = false;
-				join_result = 1;
-				join_session = e->session;
-				snprintf(join_text, sizeof(join_text), "%s", e->text);
-			}
-			break;
-		case EV_JOIN_FAIL:
-			if(join_waiting) {
-				join_waiting = false;
-				join_result = -1;
-				snprintf(join_text, sizeof(join_text), "%s", e->text);
-			}
-			break;
-		case EV_FRIENDS:
-			friends = e->list;
+		case EV_ACCOUNTS:
+			accounts = e->accounts;
+			accounts_loaded = true;
+			accounts_store();
 			version++;
 			break;
-		case EV_REQUESTS:
-			requests = e->list;
-			version++;
-			break;
-		case EV_SEARCH:
-			search_results = e->list;
-			version++;
+		case EV_FRIENDS: {
+			int slot = -1;
+			for(int i = 0; i < LOBBY_MAX_ACTIVE && slot < 0; i++)
+				if(!strcmp(friends_of[i].player, e->id))
+					slot = i;
+			for(int i = 0; i < LOBBY_MAX_ACTIVE && slot < 0; i++)
+				if(!friends_of[i].player[0])
+					slot = i;
+			if(slot >= 0) {
+				snprintf(friends_of[slot].player,
+						 sizeof(friends_of[slot].player), "%s", e->id);
+				friends_of[slot].list = e->list;
+				version++;
+			}
+		} break;
+		case EV_LINK_CODE:
+			snprintf(link_code, sizeof(link_code), "%s", e->text);
+			link_code_until_ms = now_ms() + e->seconds * 1000u;
 			break;
 		case EV_NOTICE:
 			snprintf(notice, sizeof(notice), "%s", e->text);
+			/* a confirmed link ends the code display */
+			if(!strncmp(e->text, "Account ", 8))
+				link_code[0] = 0;
 			break;
+		case EV_JOIN_SESSION: join_finish(1, e->text, e->session); break;
+		case EV_JOIN_FAIL: join_finish(-1, e->text, 0); break;
+	}
+}
+
+/* account players of the local slots, as linked on this device */
+static int local_players(char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1]) {
+	int n = 0;
+	int slots = splitscreen_player_count();
+	if(slots > LOBBY_MAX_ACTIVE)
+		slots = LOBBY_MAX_ACTIVE;
+	for(int s = 0; s < slots; s++) {
+		const char* pid = identity_local_profile(s);
+		if(!pid)
+			continue;
+		bool dup = false;
+		for(int k = 0; k < n; k++)
+			if(!strcmp(ids[k], pid))
+				dup = true;
+		if(!dup)
+			snprintf(ids[n++], LOBBY_ID_LEN + 1, "%s", pid);
+	}
+	return n;
+}
+
+/* keep the lobby in sync: who plays here, what we host */
+static void sync_presence(void) {
+	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
+	int n = local_players(ids);
+	bool same = n == sent_active_count;
+	for(int i = 0; same && i < n; i++)
+		if(strcmp(ids[i], sent_active[i]))
+			same = false;
+	if(!same) {
+		struct lobby_cmd* c = new_cmd(CMD_ACTIVATE);
+		if(c) {
+			c->count = n;
+			memcpy(c->ids, ids, sizeof(ids));
+			queue(c);
+			sent_active_count = n;
+			memcpy(sent_active, ids, sizeof(ids));
+			host_announced = false; /* the lobby drops hosting of gone players */
+		}
+	}
+
+	/* the host is the first account player; guests cannot host for friends */
+	bool hosting = net_host_running() && net_host_friends() && n > 0;
+	uint16_t count = (uint16_t)(net_host_remote_players() + 1);
+	if(hosting
+	   && (!host_announced || count != host_announced_players
+		   || strcmp(host_announced_world, net_host_world())
+		   || strcmp(host_announced_player, ids[0]))) {
+		struct lobby_cmd* c = new_cmd(CMD_HOST_START);
+		if(c) {
+			snprintf(c->arg, sizeof(c->arg), "%s", ids[0]);
+			snprintf(c->arg2, sizeof(c->arg2), "%s", net_host_world());
+			c->players = count;
+			queue(c);
+			host_announced = true;
+			host_announced_players = count;
+			snprintf(host_announced_player, sizeof(host_announced_player), "%s",
+					 ids[0]);
+			snprintf(host_announced_world, sizeof(host_announced_world), "%s",
+					 net_host_world());
+		}
+	} else if(!hosting && host_announced) {
+		queue(new_cmd(CMD_HOST_STOP));
+		host_announced = false;
 	}
 }
 
 void lobby_client_update(void) {
 	uint32_t now = now_ms();
+	if(!accounts_loaded)
+		accounts_load();
 
 	if(queues_ready) {
 		void* p;
@@ -478,6 +646,8 @@ void lobby_client_update(void) {
 			free(p);
 		}
 	}
+	if(link_code[0] && (int32_t)(now - link_code_until_ms) > 0)
+		link_code[0] = 0;
 
 	const char* server = configured_server();
 	bool want = gstate.network && server[0];
@@ -488,7 +658,7 @@ void lobby_client_update(void) {
 			return; /* wait until the connect returns */
 		join_thread();
 		state = LOBBYC_OFF;
-		reset_lists();
+		reset_friends();
 		next_try_ms = now;
 	}
 
@@ -515,58 +685,8 @@ void lobby_client_update(void) {
 			start_thread();
 	}
 
-	/* tell the lobby (and with it our friends) what we host */
-	if(state == LOBBYC_ONLINE) {
-		bool hosting = net_host_running() && net_host_friends();
-		uint16_t players = (uint16_t)(net_host_remote_players() + 1);
-		if(hosting
-		   && (!host_announced || players != host_announced_players
-			   || strcmp(host_announced_world, net_host_world()))) {
-			struct lobby_cmd* c = calloc(1, sizeof(*c));
-			if(c) {
-				c->type = CMD_HOST_START;
-				snprintf(c->arg, sizeof(c->arg), "%s", net_host_world());
-				c->players = players;
-				if(tchannel_send(&cmd_q, c, false)) {
-					host_announced = true;
-					host_announced_players = players;
-					snprintf(host_announced_world,
-							 sizeof(host_announced_world), "%s", c->arg);
-				} else {
-					free(c);
-				}
-			}
-		} else if(!hosting && host_announced) {
-			struct lobby_cmd* c = calloc(1, sizeof(*c));
-			if(c) {
-				c->type = CMD_HOST_STOP;
-				if(tchannel_send(&cmd_q, c, false))
-					host_announced = false;
-				else
-					free(c);
-			}
-		}
-	}
-
-	/* the player renamed themselves in the settings */
-	if(state == LOBBYC_ONLINE) {
-		char name[LOBBY_NAME_LEN + 1];
-		identity_player_name(name, sizeof(name));
-		if(strcmp(name, sent_name)) {
-			snprintf(sent_name, sizeof(sent_name), "%s", name);
-			snprintf(t_name, sizeof(t_name), "%s", name);
-			struct lobby_cmd* c = calloc(1, sizeof(*c));
-			if(c) {
-				c->type = CMD_SET_NAME;
-				snprintf(c->arg, sizeof(c->arg), "%s", name);
-				if(!tchannel_send(&cmd_q, c, false))
-					free(c);
-			}
-			char tag[5];
-			lobby_tag_of(t_id, tag);
-			snprintf(status, sizeof(status), "Online as %s #%s", t_name, tag);
-		}
-	}
+	if(state == LOBBYC_ONLINE)
+		sync_presence();
 }
 
 void lobby_client_shutdown(void) {
@@ -593,23 +713,55 @@ uint32_t lobby_client_version(void) {
 	return version;
 }
 
+const struct lobby_accounts* lobby_client_accounts(void) {
+	if(!accounts_loaded)
+		accounts_load();
+	return &accounts;
+}
+
+const struct lobby_list* lobby_client_friends_of(int slot) {
+	const char* pid = identity_local_profile(slot);
+	if(!pid || state != LOBBYC_ONLINE)
+		return &empty_list;
+	for(int i = 0; i < LOBBY_MAX_ACTIVE; i++)
+		if(!strcmp(friends_of[i].player, pid))
+			return &friends_of[i].list;
+	return &empty_list;
+}
+
 const struct lobby_list* lobby_client_friends(void) {
-	return &friends;
+	if(friends_all_version == version)
+		return &friends_all;
+	friends_all_version = version;
+	friends_all.count = 0;
+	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
+	int n = state == LOBBYC_ONLINE ? local_players(ids) : 0;
+	for(int a = 0; a < n; a++) {
+		for(int i = 0; i < LOBBY_MAX_ACTIVE; i++) {
+			if(strcmp(friends_of[i].player, ids[a]))
+				continue;
+			const struct lobby_list* l = &friends_of[i].list;
+			for(int k = 0; k < l->count && friends_all.count < LOBBY_MAX_LIST;
+				k++) {
+				/* local players are not friends of themselves */
+				bool skip = false;
+				for(int m = 0; m < n; m++)
+					if(!strcmp(l->entries[k].id, ids[m]))
+						skip = true;
+				for(int m = 0; m < friends_all.count; m++)
+					if(!strcmp(friends_all.entries[m].id, l->entries[k].id))
+						skip = true;
+				if(!skip)
+					friends_all.entries[friends_all.count++] = l->entries[k];
+			}
+		}
+	}
+	return &friends_all;
 }
 
-const struct lobby_list* lobby_client_requests(void) {
-	return &requests;
-}
-
-const struct lobby_list* lobby_client_search_results(void) {
-	return &search_results;
-}
-
-bool lobby_client_is_friend(const char* id) {
-	for(int i = 0; i < friends.count; i++)
-		if(!strcmp(friends.entries[i].id, id))
-			return true;
-	return false;
+bool lobby_client_has_player(void) {
+	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
+	return local_players(ids) > 0;
 }
 
 bool lobby_client_take_notice(char* out, size_t size) {
@@ -620,45 +772,49 @@ bool lobby_client_take_notice(char* out, size_t size) {
 	return true;
 }
 
-static void queue_cmd(enum lobby_cmd_type type, const char* arg, bool accept) {
-	if(state != LOBBYC_ONLINE || !queues_ready)
-		return;
-	struct lobby_cmd* c = calloc(1, sizeof(*c));
-	if(!c)
-		return;
-	c->type = type;
-	c->accept = accept;
-	snprintf(c->arg, sizeof(c->arg), "%s", arg ? arg : "");
-	if(!tchannel_send(&cmd_q, c, false))
-		free(c);
+void lobby_client_link_start(void) {
+	link_code[0] = 0;
+	queue(new_cmd(CMD_LINK_START));
 }
 
-void lobby_client_search(const char* query) {
-	queue_cmd(CMD_SEARCH, query, false);
+const char* lobby_client_link_code(int* seconds_left) {
+	if(seconds_left)
+		*seconds_left = link_code[0]
+			? (int)((int32_t)(link_code_until_ms - now_ms()) / 1000)
+			: 0;
+	return link_code;
 }
 
-void lobby_client_request(const char* id) {
-	queue_cmd(CMD_REQUEST, id, false);
+void lobby_client_unlink(const char* account_id) {
+	struct lobby_cmd* c = new_cmd(CMD_UNLINK);
+	if(c) {
+		snprintf(c->arg, sizeof(c->arg), "%s", account_id);
+		queue(c);
+	}
 }
 
-void lobby_client_respond(const char* id, bool accept) {
-	queue_cmd(CMD_RESPOND, id, accept);
-}
-
-void lobby_client_remove(const char* id) {
-	queue_cmd(CMD_REMOVE, id, false);
-}
-
-bool lobby_client_join(const char* host_id) {
+bool lobby_client_join(const char* host_player_id) {
 	join_result = 0;
 	join_waiting = false;
+	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
 	if(state != LOBBYC_ONLINE) {
 		join_result = -1;
 		snprintf(join_text, sizeof(join_text), "Not connected to the lobby");
 		return false;
 	}
+	if(local_players(ids) == 0) {
+		join_result = -1;
+		snprintf(join_text, sizeof(join_text),
+				 "Guests can only play on the LAN");
+		return false;
+	}
+	struct lobby_cmd* c = new_cmd(CMD_JOIN);
+	if(!c)
+		return false;
+	snprintf(c->arg, sizeof(c->arg), "%s", ids[0]);
+	snprintf(c->arg2, sizeof(c->arg2), "%s", host_player_id);
 	join_waiting = true;
-	queue_cmd(CMD_JOIN, host_id, false);
+	queue(c);
 	return true;
 }
 

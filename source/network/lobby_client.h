@@ -20,11 +20,15 @@
 #ifndef LOBBY_CLIENT_H
 #define LOBBY_CLIENT_H
 
-/* Connection of the game to the lobby service (friends, presence, relay).
- * A network thread does the blocking connect and the socket work; the game
- * talks to it only from the main thread through the functions below. The
- * lists returned here are owned by the main thread and stay valid until the
- * next lobby_client_update().
+/* Connection of the game to the lobby service (accounts, friends, presence,
+ * relay). A network thread does the blocking connect and the socket work;
+ * the game talks to it only from the main thread through the functions
+ * below. Returned lists are owned by the main thread and stay valid until
+ * the next lobby_client_update().
+ *
+ * The device logs in with its console id; accounts are linked with a code
+ * entered on the web site. The account players picked for the local slots
+ * (settings.profile_id) are announced as online; guests stay offline.
  *
  * Server: settings.lobby_server ("host[:port]", empty = offline), or the
  * environment variable CAVEX_LOBBY, which overrides it (tests). */
@@ -49,36 +53,40 @@ void lobby_client_update(void);
 void lobby_client_shutdown(void);
 
 enum lobby_client_state lobby_client_state(void);
-/* one line for the UI: "Online as Lew #3F2A", "Connecting ...", error */
+/* one line for the UI: "Online", "Connecting ...", error */
 const char* lobby_client_status(void);
 
-/* bumped whenever friends, requests or search results change */
+/* bumped whenever accounts or friends change */
 uint32_t lobby_client_version(void);
+/* accounts linked to this device (last known list while offline) */
+const struct lobby_accounts* lobby_client_accounts(void);
+/* friends of the account player in local slot (empty for a guest) */
+const struct lobby_list* lobby_client_friends_of(int slot);
+/* friends of all local account players together, without duplicates */
 const struct lobby_list* lobby_client_friends(void);
-const struct lobby_list* lobby_client_requests(void);
-const struct lobby_list* lobby_client_search_results(void);
-bool lobby_client_is_friend(const char* id);
+/* true if at least one local slot plays as an account player */
+bool lobby_client_has_player(void);
 
-/* latest message from the lobby ("Friend request from Bob"); returns false
- * if there is none. Consumes it. */
+/* latest message from the lobby ("Account Lew linked"); returns false if
+ * there is none. Consumes it. */
 bool lobby_client_take_notice(char* out, size_t size);
 
-/* actions; ignored while not online */
-void lobby_client_search(const char* query);
-void lobby_client_request(const char* id);
-void lobby_client_respond(const char* id, bool accept);
-void lobby_client_remove(const char* id);
+/* linking: ask for a code, show it until it is confirmed on the site */
+void lobby_client_link_start(void);
+/* the code to show, "" if none (or expired); seconds_left may be NULL */
+const char* lobby_client_link_code(int* seconds_left);
+void lobby_client_unlink(const char* account_id);
 
 /* join a friend's world through the relay: ask the lobby for a session,
  * then poll. lobby_client_join_poll(): 0 = still waiting (or nothing asked),
  * 1 = session ready (text = host name), -1 = failed (text = reason). */
-bool lobby_client_join(const char* host_id);
+bool lobby_client_join(const char* host_player_id);
 int lobby_client_join_poll(uint32_t* session, char* text, size_t size);
 void lobby_client_join_cancel(void);
 /* lobby address in use (for net_client_start_relay) */
 void lobby_client_endpoint(char* host, size_t size, uint16_t* port);
 
-/* "3F2A" from a console id */
+/* "3F2A" from an id */
 void lobby_tag_of(const char* id, char out[5]);
 
 #endif

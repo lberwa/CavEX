@@ -44,6 +44,8 @@ extern struct screen screen_generate_world;
 extern struct screen screen_select_world;
 extern struct screen screen_network_worlds;
 extern struct screen screen_friends;
+extern struct screen screen_accounts;
+extern struct screen screen_profiles;
 /* Create a new world folder + level.dat under paths.worlds (folder name
  * derived from name, made unique). seed_str: number, text or "" (random).
  * out_path receives the world folder. Shared by the menu and --server. */

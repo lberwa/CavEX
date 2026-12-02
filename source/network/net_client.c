@@ -291,14 +291,12 @@ static void* client_thread_main(void* arg) {
 	snprintf(h.console_id, sizeof(h.console_id), "%s", identity_console_id());
 	/* identity: the console's player name, split-screen partners get a
 	 * suffix so every player has its own save file on the host */
-	char base[17];
-	identity_player_name(base, sizeof(base));
 	for(int i = 0; i < local_count; i++) {
-		if(i == 0)
-			snprintf(h.names[i], sizeof(h.names[i]), "%.16s", base);
-		else
-			snprintf(h.names[i], sizeof(h.names[i]), "%.14s_%c", base,
-					 (char)('1' + i));
+		identity_local_name(i, h.names[i], sizeof(h.names[i]));
+		/* account players are saved on the host under their player id */
+		const char* pid = identity_local_profile(i);
+		snprintf(h.profile_ids[i], sizeof(h.profile_ids[i]), "%s",
+				 pid ? pid : "");
 	}
 	size_t f = net_conn_begin(&c, PMSG_HELLO);
 	proto_write_hello(&c.out, &h);

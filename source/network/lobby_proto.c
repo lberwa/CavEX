@@ -23,20 +23,18 @@
 
 #define LOBBY_SECRET_LEN 32
 
-void lobby_write_login(struct wire_buf* b, const char* id, const char* secret,
-					   const char* name) {
+void lobby_write_login(struct wire_buf* b, const char* device_id,
+					   const char* secret) {
 	wire_u16(b, LOBBY_PROTO_VERSION);
-	wire_str(b, id);
+	wire_str(b, device_id);
 	wire_str(b, secret);
-	wire_str(b, name);
 }
 
-bool lobby_read_login(struct wire_reader* r, uint16_t* version, char* id,
-					  char* secret, char* name) {
+bool lobby_read_login(struct wire_reader* r, uint16_t* version,
+					  char* device_id, char* secret) {
 	*version = wire_get_u16(r);
-	wire_get_str(r, id, LOBBY_ID_LEN + 1);
+	wire_get_str(r, device_id, LOBBY_ID_LEN + 1);
 	wire_get_str(r, secret, LOBBY_SECRET_LEN + 1);
-	wire_get_str(r, name, LOBBY_NAME_LEN + 1);
 	return !r->err;
 }
 
@@ -58,24 +56,91 @@ bool lobby_read_id(struct wire_reader* r, char* id) {
 	return !r->err;
 }
 
-void lobby_write_respond(struct wire_buf* b, const char* id, bool accept) {
-	wire_str(b, id);
-	wire_bool(b, accept);
+void lobby_write_accounts(struct wire_buf* b, const struct lobby_accounts* a) {
+	uint8_t n = a->count > LOBBY_MAX_ACCOUNTS ? LOBBY_MAX_ACCOUNTS : a->count;
+	wire_u8(b, n);
+	for(uint8_t i = 0; i < n; i++) {
+		const struct lobby_account* acc = a->entries + i;
+		wire_str(b, acc->id);
+		wire_str(b, acc->name);
+		uint8_t np = acc->player_count > LOBBY_MAX_PLAYERS ? LOBBY_MAX_PLAYERS
+														   : acc->player_count;
+		wire_u8(b, np);
+		for(uint8_t k = 0; k < np; k++) {
+			wire_str(b, acc->players[k].id);
+			wire_str(b, acc->players[k].name);
+		}
+	}
 }
 
-bool lobby_read_respond(struct wire_reader* r, char* id, bool* accept) {
-	wire_get_str(r, id, LOBBY_ID_LEN + 1);
-	*accept = wire_get_bool(r);
+bool lobby_read_accounts(struct wire_reader* r, struct lobby_accounts* a) {
+	memset(a, 0, sizeof(*a));
+	uint8_t n = wire_get_u8(r);
+	if(n > LOBBY_MAX_ACCOUNTS)
+		return false;
+	for(uint8_t i = 0; i < n; i++) {
+		struct lobby_account* acc = a->entries + i;
+		wire_get_str(r, acc->id, sizeof(acc->id));
+		wire_get_str(r, acc->name, sizeof(acc->name));
+		uint8_t np = wire_get_u8(r);
+		if(np > LOBBY_MAX_PLAYERS)
+			return false;
+		for(uint8_t k = 0; k < np; k++) {
+			wire_get_str(r, acc->players[k].id, sizeof(acc->players[k].id));
+			wire_get_str(r, acc->players[k].name,
+						 sizeof(acc->players[k].name));
+		}
+		acc->player_count = np;
+	}
+	a->count = n;
 	return !r->err;
 }
 
-void lobby_write_list(struct wire_buf* b, const struct lobby_list* list) {
+void lobby_write_link_code(struct wire_buf* b, const char* code,
+						   uint16_t seconds) {
+	wire_str(b, code);
+	wire_u16(b, seconds);
+}
+
+bool lobby_read_link_code(struct wire_reader* r, char* code, size_t size,
+						  uint16_t* seconds) {
+	wire_get_str(r, code, size);
+	*seconds = wire_get_u16(r);
+	return !r->err;
+}
+
+void lobby_write_activate(struct wire_buf* b, int count,
+						  const char ids[][LOBBY_ID_LEN + 1]) {
+	if(count < 0)
+		count = 0;
+	if(count > LOBBY_MAX_ACTIVE)
+		count = LOBBY_MAX_ACTIVE;
+	wire_u8(b, (uint8_t)count);
+	for(int i = 0; i < count; i++)
+		wire_str(b, ids[i]);
+}
+
+bool lobby_read_activate(struct wire_reader* r, int* count,
+						 char ids[][LOBBY_ID_LEN + 1]) {
+	uint8_t n = wire_get_u8(r);
+	if(n > LOBBY_MAX_ACTIVE)
+		return false;
+	for(uint8_t i = 0; i < n; i++)
+		wire_get_str(r, ids[i], LOBBY_ID_LEN + 1);
+	*count = n;
+	return !r->err;
+}
+
+void lobby_write_friends(struct wire_buf* b, const char* for_player,
+						 const struct lobby_list* list) {
+	wire_str(b, for_player);
 	uint16_t n = list->count > LOBBY_MAX_LIST ? LOBBY_MAX_LIST : list->count;
 	wire_u16(b, n);
 	for(uint16_t i = 0; i < n; i++) {
 		const struct lobby_player* p = list->entries + i;
 		wire_str(b, p->id);
 		wire_str(b, p->name);
+		wire_str(b, p->account);
 		wire_bool(b, p->online);
 		wire_bool(b, p->hosting);
 		wire_str(b, p->world);
@@ -84,8 +149,10 @@ void lobby_write_list(struct wire_buf* b, const struct lobby_list* list) {
 	}
 }
 
-bool lobby_read_list(struct wire_reader* r, struct lobby_list* list) {
+bool lobby_read_friends(struct wire_reader* r, char* for_player,
+						struct lobby_list* list) {
 	memset(list, 0, sizeof(*list));
+	wire_get_str(r, for_player, LOBBY_ID_LEN + 1);
 	uint16_t n = wire_get_u16(r);
 	if(n > LOBBY_MAX_LIST)
 		return false;
@@ -93,6 +160,7 @@ bool lobby_read_list(struct wire_reader* r, struct lobby_list* list) {
 		struct lobby_player* p = list->entries + i;
 		wire_get_str(r, p->id, sizeof(p->id));
 		wire_get_str(r, p->name, sizeof(p->name));
+		wire_get_str(r, p->account, sizeof(p->account));
 		p->online = wire_get_bool(r);
 		p->hosting = wire_get_bool(r);
 		wire_get_str(r, p->world, sizeof(p->world));
@@ -103,18 +171,34 @@ bool lobby_read_list(struct wire_reader* r, struct lobby_list* list) {
 	return !r->err;
 }
 
-void lobby_write_host_start(struct wire_buf* b, const char* world,
-							uint16_t players, uint16_t game_version) {
+void lobby_write_host_start(struct wire_buf* b, const char* host_player,
+							const char* world, uint16_t players,
+							uint16_t game_version) {
+	wire_str(b, host_player);
 	wire_str(b, world);
 	wire_u16(b, players);
 	wire_u16(b, game_version);
 }
 
-bool lobby_read_host_start(struct wire_reader* r, char* world, size_t size,
-						   uint16_t* players, uint16_t* game_version) {
+bool lobby_read_host_start(struct wire_reader* r, char* host_player,
+						   char* world, size_t size, uint16_t* players,
+						   uint16_t* game_version) {
+	wire_get_str(r, host_player, LOBBY_ID_LEN + 1);
 	wire_get_str(r, world, size);
 	*players = wire_get_u16(r);
 	*game_version = wire_get_u16(r);
+	return !r->err;
+}
+
+void lobby_write_join(struct wire_buf* b, const char* player,
+					  const char* host_player) {
+	wire_str(b, player);
+	wire_str(b, host_player);
+}
+
+bool lobby_read_join(struct wire_reader* r, char* player, char* host_player) {
+	wire_get_str(r, player, LOBBY_ID_LEN + 1);
+	wire_get_str(r, host_player, LOBBY_ID_LEN + 1);
 	return !r->err;
 }
 
@@ -132,19 +216,19 @@ bool lobby_read_session(struct wire_reader* r, uint32_t* session,
 }
 
 void lobby_write_attach(struct wire_buf* b, uint32_t session,
-						enum lobby_role role, const char* id,
+						enum lobby_role role, const char* device_id,
 						const char* secret) {
 	wire_u32(b, session);
 	wire_u8(b, (uint8_t)role);
-	wire_str(b, id);
+	wire_str(b, device_id);
 	wire_str(b, secret);
 }
 
 bool lobby_read_attach(struct wire_reader* r, uint32_t* session,
-					   enum lobby_role* role, char* id, char* secret) {
+					   enum lobby_role* role, char* device_id, char* secret) {
 	*session = wire_get_u32(r);
 	uint8_t rl = wire_get_u8(r);
-	wire_get_str(r, id, LOBBY_ID_LEN + 1);
+	wire_get_str(r, device_id, LOBBY_ID_LEN + 1);
 	wire_get_str(r, secret, LOBBY_SECRET_LEN + 1);
 	if(rl > LOBBY_ROLE_CLIENT)
 		return false;
