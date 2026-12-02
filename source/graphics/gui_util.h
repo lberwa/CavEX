@@ -55,6 +55,10 @@ void gutil_texquad_rt(int x, int y, int tx, int ty, int sx, int sy, int width,
 					  int height);
 void gutil_texquad_rt_any(int x, int y, float angle, int tx, int ty, int sx,
 						  int sy, float width, float height);
+/* centred text line of at most max_width pixels: drawn smaller if needed,
+ * cut with ".." if it still does not fit */
+void gutil_text_fit(int center_x, int y, const char* str, int scale,
+					int max_width);
 /* solid rectangle (no texture) */
 void gutil_rect(int x, int y, int width, int height, uint8_t r, uint8_t g,
 				uint8_t b, uint8_t a);

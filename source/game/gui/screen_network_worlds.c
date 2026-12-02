@@ -307,22 +307,28 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 	gutil_button_reset(0, ptr, px, py);
 
 	const char* title = "Network Worlds";
-	gutil_text((vw - gutil_font_width(title, 24)) / 2, 30, title, 24, true);
-	gutil_text((vw - gutil_font_width(status, 16)) / 2, 66, status, 16, true);
+	gutil_text_fit(vw / 2, 30, title, 24, vw - 20);
+	gutil_text_fit(vw / 2, 66, status, 16, vw - 20);
 
 	int bw = 400, bh = 40, pitch = 50, top = 100;
 	size_t shown = world_count < NWORLDS_VISIBLE ? world_count
 												 : NWORLDS_VISIBLE;
 	for(size_t i = 0; i < shown; i++) {
+		/* world (and host) on the left, how it is reached on the right; both
+		 * buttons join */
 		if(worlds[i].online)
-			snprintf(labels[i], sizeof(labels[i]), "%.28s - %s  (%u, online)",
-					 worlds[i].friend_host.world, worlds[i].friend_host.name,
+			snprintf(labels[i], sizeof(labels[i]), "%s: %s (%u)",
+					 worlds[i].friend_host.name, worlds[i].friend_host.world,
 					 worlds[i].friend_host.players);
 		else
-			snprintf(labels[i], sizeof(labels[i]), "%s  (%u)",
+			snprintf(labels[i], sizeof(labels[i]), "%s (%u)",
 					 worlds[i].lan.name, worlds[i].lan.players + 1);
-		gutil_button((vw - bw) / 2, top + (int)i * pitch, bw, bh, labels[i],
-					 nworlds_select, (int)i, 0, (int)i);
+		int x = (vw - bw) / 2, y = top + (int)i * pitch;
+		gutil_button(x, y, bw - 96, bh, labels[i], nworlds_select, (int)i, 0,
+					 (int)i);
+		gutil_button(x + bw - 90, y, 90, bh,
+					 worlds[i].online ? "Online" : "LAN", nworlds_select,
+					 (int)i, 1, (int)i);
 	}
 	if(shown == 0 && browsing && !connecting) {
 		const char* hint = "Open a world to LAN in its game settings";
@@ -330,8 +336,7 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 			hint = "No LAN worlds (guests see LAN worlds only)";
 		else if(lobby_client_state() == LOBBYC_ONLINE)
 			hint = "No LAN worlds, no friend is hosting";
-		gutil_text((vw - gutil_font_width(hint, 14)) / 2, top + 10, hint, 14,
-				   true);
+		gutil_text_fit(vw / 2, top + 10, hint, 14, vw - 20);
 	}
 
 	int by = top + NWORLDS_VISIBLE * pitch + 10;

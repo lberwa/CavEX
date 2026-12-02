@@ -45,6 +45,7 @@
 
 static int requested = ARG_NONE;
 static char labels[4][80];
+static char slot_labels[4][16];
 
 static void pr_select(int arg) {
 	sound_play(pcm_click);
@@ -163,11 +164,11 @@ static void screen_profiles_render2D(struct screen* s, int width, int height) {
 	gutil_button_reset(0, ptr, px, py);
 
 	const char* title = "Who is playing?";
-	gutil_text((vw - gutil_font_width(title, 24)) / 2, 14, title, 24, true);
+	gutil_text_fit(vw / 2, 14, title, 24, vw - 20);
 	const char* info = profile_count() > 0
 		? "Press a player to change it"
 		: "Link an account in Settings to play online";
-	gutil_text((vw - gutil_font_width(info, 14)) / 2, 48, info, 14, true);
+	gutil_text_fit(vw / 2, 48, info, 14, vw - 20);
 
 	int x0 = (vw - 440) / 2, top = 80, pitch = 50, bh = 40;
 	for(int i = 0; i < slot_count(); i++) {
@@ -177,14 +178,16 @@ static void screen_profiles_render2D(struct screen* s, int width, int height) {
 			: -1;
 		const struct lobby_profile* p = idx >= 0 ? profile_at(idx, &account)
 												 : NULL;
+		/* slot on the left, the picked player on the right; both change it */
 		if(p)
-			snprintf(labels[i], sizeof(labels[i]), "Player %d: %s  (%s)", i + 1,
-					 p->name, account);
+			snprintf(labels[i], sizeof(labels[i]), "%s (%s)", p->name, account);
 		else
-			snprintf(labels[i], sizeof(labels[i]),
-					 "Player %d: Guest (LAN only)", i + 1);
-		gutil_button(x0, top + i * pitch, 440, bh, labels[i], pr_select,
+			snprintf(labels[i], sizeof(labels[i]), "Guest (LAN only)");
+		snprintf(slot_labels[i], sizeof(slot_labels[i]), "Player %d", i + 1);
+		gutil_button(x0, top + i * pitch, 110, bh, slot_labels[i], pr_select,
 					 ARG_SLOT + i, 0, i);
+		gutil_button(x0 + 116, top + i * pitch, 324, bh, labels[i], pr_select,
+					 ARG_SLOT + i, 1, i);
 	}
 
 	int by = top + 4 * pitch + 20;

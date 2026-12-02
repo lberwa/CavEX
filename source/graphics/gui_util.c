@@ -69,6 +69,39 @@ void gutil_texquad_col(int x, int y, int tx, int ty, int sx, int sy, int width,
 		(uint16_t[]) {tx, ty, tx + sx, ty, tx + sx, ty + sy, tx, ty + sy});
 }
 
+/* Text that has to fit into room pixels: drawn smaller (down to 12, or to
+ * the requested size if that is smaller), and cut with ".." if even that is
+ * too wide. Returns text itself or the cut copy in buf. */
+static const char* fit_text(const char* text, int scale, int room, char* buf,
+							size_t buf_size, int* out_scale) {
+	int min_scale = scale < 12 ? scale : 12;
+	while(scale > min_scale && gutil_font_width(text, scale) > room)
+		scale -= scale > 16 ? 4 : 2;
+	if(scale < min_scale)
+		scale = min_scale;
+	*out_scale = scale;
+	if(gutil_font_width(text, scale) <= room || buf_size < 3)
+		return text;
+	size_t n = strlen(text);
+	if(n > buf_size - 3)
+		n = buf_size - 3;
+	memcpy(buf, text, n);
+	do {
+		strcpy(buf + n, "..");
+	} while(n-- > 0 && gutil_font_width(buf, scale) > room);
+	return buf;
+}
+
+void gutil_text_fit(int center_x, int y, const char* str, int scale,
+					int max_width) {
+	char cut[160];
+	int s;
+	const char* text = fit_text(str, scale, max_width, cut, sizeof(cut), &s);
+	/* keep the line's vertical centre when it got smaller */
+	gutil_text(center_x - gutil_font_width(text, s) / 2, y + (scale - s) / 2,
+			   text, s, true);
+}
+
 void gutil_rect(int x, int y, int width, int height, uint8_t r, uint8_t g,
 				uint8_t b, uint8_t a) {
 	gfx_texture(false);
@@ -677,9 +710,15 @@ void gutil_button_render() {
 					  tex_w, tex_h, buttons[i].width, buttons[i].height);
 
 
-		gutil_text(buttons[i].x + buttons[i].width/2 - (gutil_font_width(buttons[i].text, 20)/2),
-				   buttons[i].y + (buttons[i].height - 20) / 2,
-				   buttons[i].text, 20, true);
+		/* long player / world names: smaller, or cut with ".." */
+		char cut[128];
+		int scale;
+		const char* text = fit_text(buttons[i].text, 20,
+									buttons[i].width - 10, cut, sizeof(cut),
+									&scale);
+		gutil_text(buttons[i].x + buttons[i].width/2 - (gutil_font_width(text, scale)/2),
+				   buttons[i].y + (buttons[i].height - scale) / 2,
+				   text, scale, true);
 		
 	  } else if (buttons[i].type == BUTTON_TOGGLE) {
 		int tex_x = 0;

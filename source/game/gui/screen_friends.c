@@ -53,6 +53,7 @@ static char line[96];
 static ptime_t line_time;
 static bool line_set = false;
 static char row_labels[FR_ROWS][96];
+static char status_labels[FR_ROWS][48];
 static char for_label[48];
 
 static void fr_select(int arg) {
@@ -138,9 +139,9 @@ static void screen_friends_render2D(struct screen* s, int width, int height) {
 	gutil_button_reset(0, ptr, px, py);
 
 	const char* title = "Friends";
-	gutil_text((vw - gutil_font_width(title, 24)) / 2, 14, title, 24, true);
+	gutil_text_fit(vw / 2, 14, title, 24, vw - 20);
 	const char* info = line_set ? line : lobby_client_status();
-	gutil_text((vw - gutil_font_width(info, 14)) / 2, 46, info, 14, true);
+	gutil_text_fit(vw / 2, 46, info, 14, vw - 20);
 
 	int x0 = (vw - 440) / 2, bh = 34, pitch = 40;
 	bool has_player = identity_local_profile(for_slot) != NULL;
@@ -154,18 +155,29 @@ static void screen_friends_render2D(struct screen* s, int width, int height) {
 
 	int top = 116;
 	const struct lobby_list* l = lobby_client_friends_of(for_slot);
+	/* hosting first, then online, then offline */
+	static const struct lobby_player* sorted[LOBBY_MAX_LIST];
+	int count = 0;
+	for(int pass = 0; pass < 3; pass++)
+		for(int k = 0; k < l->count; k++) {
+			const struct lobby_player* p = &l->entries[k];
+			int rank = p->hosting ? 0 : p->online ? 1 : 2;
+			if(rank == pass)
+				sorted[count++] = p;
+		}
 	int first = page * FR_ROWS;
 	int shown = 0;
-	for(int i = 0; i < FR_ROWS && first + i < l->count; i++, shown++) {
-		const struct lobby_player* p = &l->entries[first + i];
-		if(p->hosting)
-			snprintf(row_labels[i], sizeof(row_labels[i]),
-					 "%s (%s) - plays '%.20s'", p->name, p->account, p->world);
-		else
-			snprintf(row_labels[i], sizeof(row_labels[i]), "%s (%s) - %s",
-					 p->name, p->account, p->online ? "online" : "offline");
-		gutil_button(x0, top + i * pitch, 440, bh, row_labels[i], fr_select,
+	for(int i = 0; i < FR_ROWS && first + i < count; i++, shown++) {
+		const struct lobby_player* p = sorted[first + i];
+		/* two columns: who (left), what they are doing (right) */
+		snprintf(row_labels[i], sizeof(row_labels[i]), "%s (%s)", p->name,
+				 p->account);
+		snprintf(status_labels[i], sizeof(status_labels[i]), "%s",
+				 p->hosting ? p->world : p->online ? "online" : "offline");
+		gutil_button(x0, top + i * pitch, 270, bh, row_labels[i], fr_select,
 					 ARG_NONE, 0, i + 1);
+		gutil_button(x0 + 276, top + i * pitch, 164, bh, status_labels[i],
+					 fr_select, ARG_NONE, 1, i + 1);
 	}
 
 	const char* hint = NULL;
@@ -174,8 +186,7 @@ static void screen_friends_render2D(struct screen* s, int width, int height) {
 	else if(shown == 0 && lobby_client_state() == LOBBYC_ONLINE)
 		hint = "No friends yet - add them on the web site";
 	if(hint)
-		gutil_text((vw - gutil_font_width(hint, 14)) / 2, top + 10, hint, 14,
-				   true);
+		gutil_text_fit(vw / 2, top + 10, hint, 14, vw - 20);
 
 	int by = top + FR_ROWS * pitch + 8;
 	int pages = fr_pages();

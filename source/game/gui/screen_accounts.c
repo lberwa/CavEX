@@ -124,9 +124,9 @@ static void screen_accounts_render2D(struct screen* s, int width, int height) {
 	gutil_button_reset(0, ptr, px, py);
 
 	const char* title = "Online accounts";
-	gutil_text((vw - gutil_font_width(title, 24)) / 2, 14, title, 24, true);
+	gutil_text_fit(vw / 2, 14, title, 24, vw - 20);
 	const char* info = line_set ? line : lobby_client_status();
-	gutil_text((vw - gutil_font_width(info, 14)) / 2, 46, info, 14, true);
+	gutil_text_fit(vw / 2, 46, info, 14, vw - 20);
 
 	int x0 = (vw - 440) / 2;
 	int top = 76, pitch = 42, bh = 36;
@@ -166,9 +166,9 @@ static void screen_accounts_render2D(struct screen* s, int width, int height) {
 			const char* hint1 = "No account linked to this console yet.";
 			const char* hint2 = "Create one at the web site, then press";
 			const char* hint3 = "'Link account' and enter the code there.";
-			gutil_text((vw - gutil_font_width(hint1, 14)) / 2, top + 10, hint1, 14, true);
-			gutil_text((vw - gutil_font_width(hint2, 14)) / 2, top + 30, hint2, 14, true);
-			gutil_text((vw - gutil_font_width(hint3, 14)) / 2, top + 50, hint3, 14, true);
+			gutil_text_fit(vw / 2, top + 10, hint1, 14, vw - 20);
+			gutil_text_fit(vw / 2, top + 30, hint2, 14, vw - 20);
+			gutil_text_fit(vw / 2, top + 50, hint3, 14, vw - 20);
 		}
 	}
 

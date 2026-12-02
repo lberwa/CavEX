@@ -118,17 +118,17 @@ static void screen_msettings_update(struct screen* s, float dt) {
 #ifdef PLATFORM_PC
 			gutil_button(width/2 + 50, height/2 - 100, 300, 50, "Fullscreen", &choose, FULLSCREEN, 1, 0);	
 #endif
-			gutil_button(width/2 - 350, height/2 + 50, 300, 50, "World Generator", &choose, WORLD_GENERATOR, 0, 1);
-
-			gutil_button(width/2 + 50,  height/2 + 50, 300, 50, "Back", &set, QUIT, 1, 1);
+			gutil_button(width/2 - 350, height/2 - 25, 300, 50, "World Generator", &choose, WORLD_GENERATOR, 0, 1);
+			gutil_button(width/2 + 50, height/2 - 25, 300, 50,
+						 "Online accounts", &set, ACCOUNTS, 1, 1);
 
 			static char name_label[40];
 			snprintf(name_label, sizeof(name_label), "Guest name: %s",
 					 gstate.settings.player_name);
-			gutil_button(width/2 - 350, height/2 + 125, 300, 50, name_label,
+			gutil_button(width/2 - 350, height/2 + 50, 300, 50, name_label,
 						 &set, EDIT_NAME, 0, 2);
-			gutil_button(width/2 + 50, height/2 + 125, 300, 50,
-						 "Online accounts", &set, ACCOUNTS, 1, 2);
+			/* Back last, bottom right */
+			gutil_button(width/2 + 50,  height/2 + 50, 300, 50, "Back", &set, QUIT, 1, 2);
         }
     }
 	gutil_button_update();
