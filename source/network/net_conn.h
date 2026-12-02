@@ -48,6 +48,9 @@ struct net_conn {
 	uint32_t last_recv_ms;
 	uint32_t last_ping_ms;
 	bool closed;
+	/* false: never inject PING frames (raw relay streams: the bytes belong
+	 * to the two game endpoints, which keep the stream alive themselves) */
+	bool keepalive;
 };
 
 void net_conn_init(struct net_conn* c, int fd, uint32_t now_ms);

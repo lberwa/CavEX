@@ -521,3 +521,26 @@ target_link_libraries(cavex_server ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB)
 if(NOT WIN32)
 	target_link_libraries(cavex_server m)
 endif()
+
+
+# Lobby service for online friends (runs on cavexplorer.duckdns.org) + test.
+if(IS_PC_BUILD AND NOT WIN32)
+    set(CAVEX_LOBBY_SOURCES
+        source/lobby/lobby_server.c
+        source/lobby/sha256.c
+        source/network/lobby_proto.c
+        source/network/wire.c
+        source/network/protocol.c
+        source/network/net_socket.c
+        source/network/net_conn.c
+        source/parson/parson.c
+    )
+    add_executable(cavex_lobby source/lobby/cavex_lobby.c ${CAVEX_LOBBY_SOURCES})
+    add_executable(test_lobby source/lobby/test_lobby.c ${CAVEX_LOBBY_SOURCES})
+    foreach(t cavex_lobby test_lobby)
+        target_include_directories(${t} PRIVATE source)
+        set_target_properties(${t} PROPERTIES C_STANDARD 99)
+        target_compile_definitions(${t} PRIVATE PLATFORM_PC CGLM_ALL_UNALIGNED)
+        target_link_libraries(${t} ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} m)
+    endforeach()
+endif()

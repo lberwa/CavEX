@@ -37,6 +37,7 @@ void net_conn_init(struct net_conn* c, int fd, uint32_t now_ms) {
 	c->last_recv_ms = now_ms;
 	c->last_ping_ms = now_ms;
 	c->closed = fd < 0;
+	c->keepalive = true;
 }
 
 void net_conn_close(struct net_conn* c) {
@@ -97,7 +98,7 @@ bool net_conn_pump(struct net_conn* c, uint32_t now_ms) {
 	}
 
 	/* keep-alive */
-	if(now_ms - c->last_ping_ms >= NET_CONN_PING_INTERVAL_MS) {
+	if(c->keepalive && now_ms - c->last_ping_ms >= NET_CONN_PING_INTERVAL_MS) {
 		size_t f = net_conn_begin(c, PMSG_PING);
 		wire_u32(&c->out, now_ms);
 		net_conn_end(c, f);

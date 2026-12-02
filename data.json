@@ -3824,6 +3824,38 @@
       "source/network/identity.h"
     ],
     [
+      "source/network/lobby_proto.c",
+      "source/network/lobby_proto.c"
+    ],
+    [
+      "source/network/lobby_proto.h",
+      "source/network/lobby_proto.h"
+    ],
+    [
+      "source/lobby/lobby_server.c",
+      "source/lobby/lobby_server.c"
+    ],
+    [
+      "source/lobby/lobby_server.h",
+      "source/lobby/lobby_server.h"
+    ],
+    [
+      "source/lobby/sha256.c",
+      "source/lobby/sha256.c"
+    ],
+    [
+      "source/lobby/sha256.h",
+      "source/lobby/sha256.h"
+    ],
+    [
+      "source/lobby/cavex_lobby.c",
+      "source/lobby/cavex_lobby.c"
+    ],
+    [
+      "source/lobby/test_lobby.c",
+      "source/lobby/test_lobby.c"
+    ],
+    [
       "source/cglm/frustum.h",
       "source/cglm/frustum.h"
     ],
