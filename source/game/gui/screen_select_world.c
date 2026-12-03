@@ -31,6 +31,7 @@
 #include "../../network/level_archive.h"
 #include "../../network/server_interface.h"
 #include "../../network/identity.h"
+#include "../../network/legacy_players.h"
 #include "../../network/net_world.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
@@ -69,6 +70,34 @@ struct world_option {
 	int64_t last_access;
 	int64_t byte_size;
 };
+
+/* the world being opened while its old player data is assigned */
+static char pending_path[512];
+static char pending_name[96];
+
+static void sworld_load(const char* path, const char* name) {
+	struct server_rpc rpc = {0};
+	rpc.type = SRPC_LOAD_WORLD;
+#ifdef SPLITSCREEN
+	rpc.player_id = 0;
+	rpc.payload.load_world.num_players = (uint8_t)splitscreen_player_count();
+#endif
+	for(int i = 0; i < SRPC_LOCAL_SLOTS; i++)
+		identity_player_key(i, rpc.payload.load_world.player_keys[i],
+							SRPC_PLAYER_KEY_LEN);
+	string_init_set_str(rpc.payload.load_world.name, path);
+	net_world_loading(path, name);
+	svin_rpc_send(&rpc);
+	net_world_loaded();
+	screen_set(&screen_load_world);
+}
+
+static void sworld_assigned(bool ok) {
+	if(ok)
+		sworld_load(pending_path, pending_name);
+	else
+		screen_set(&screen_select_world);
+}
 
 static int sworld_compare_last_access(const void* lhs, const void* rhs) {
 	const struct world_option* left = lhs;
@@ -218,24 +247,18 @@ static void screen_sworld_update(struct screen* s, float dt) {
 			sound_play(pcm_click);
 			struct world_option opt;
 			stack_at(worlds, &opt, gui_selection);
+			snprintf(pending_path, sizeof(pending_path), "%s",
+					 string_get_cstr(opt.path));
+			snprintf(pending_name, sizeof(pending_name), "%s",
+					 string_get_cstr(opt.name));
 
-			struct server_rpc rpc = {0};
-			rpc.type = SRPC_LOAD_WORLD;
-#ifdef SPLITSCREEN
-			rpc.player_id = 0;
-			rpc.payload.load_world.num_players
-				= (uint8_t)splitscreen_player_count();
-#endif
-			for(int i = 0; i < SRPC_LOCAL_SLOTS; i++)
-				identity_player_key(i, rpc.payload.load_world.player_keys[i],
-									SRPC_PLAYER_KEY_LEN);
-			string_init_set(rpc.payload.load_world.name, opt.path);
-			net_world_loading(string_get_cstr(opt.path),
-							  string_get_cstr(opt.name));
-			svin_rpc_send(&rpc);
-			net_world_loaded();
-
-			screen_set(&screen_load_world);
+			/* a world from a release: whose is its old player data? */
+			bool present[LEGACY_SOURCES];
+			if(legacy_players_pending(pending_path, present))
+				screen_assign_players_open(pending_path, pending_name,
+										   sworld_assigned);
+			else
+				sworld_load(pending_path, pending_name);
 		}
 	}
 

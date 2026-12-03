@@ -1024,6 +1024,10 @@
       "source/game/gui/screen_profiles.c"
     ],
     [
+      "source/game/gui/screen_assign_players.c",
+      "source/game/gui/screen_assign_players.c"
+    ],
+    [
       "source/qrcodegen/qrcodegen.c",
       "source/qrcodegen/qrcodegen.c"
     ],
