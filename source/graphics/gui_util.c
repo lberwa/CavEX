@@ -570,6 +570,9 @@ static bool dpad_active;
 // liefern dann faelschlich false. Pro Button abzufragen wuerde also nur den
 // ersten Button klickbar machen.
 static bool button_click;
+/* a new menu opened: the press that opened it (same frame, it is still
+ * "pressed") must not also hit a button of the new menu at that spot */
+static bool swallow_click;
 static int button_player;
 
 void gutil_button_reset(int player, bool ptr_avail, float px, float py) {
@@ -578,7 +581,8 @@ void gutil_button_reset(int player, bool ptr_avail, float px, float py) {
 	memset(buttons_pos, 0, sizeof(buttons_pos));
 	enable_buttons = 0;
 
-	button_click = input_pressed(IB_GUI_CLICK, player);
+	button_click = input_pressed(IB_GUI_CLICK, player) && !swallow_click;
+	swallow_click = false;
 
 	ptr_available = ptr_avail;
 	if (ptr_available) {
@@ -746,6 +750,7 @@ void gutil_button_render() {
 
 void gutil_button_new_menu() {
 	memset(choosen_pos, -1, sizeof(choosen_pos));
+	swallow_click = true;
 }
 
 void gutil_button_toggle(int x, int y, bool enable, void (*func)(int),
