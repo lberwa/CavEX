@@ -239,6 +239,10 @@ bool server_world_find_spawn(struct server_world* w, w_coord_t x0, w_coord_t z0,
 /* progress 0..100 of the chunk currently being generated, or -1 if none */
 int server_world_pending_progress(struct server_world* w);
 bool server_world_set_block(struct server_local* s, w_coord_t x, w_coord_t y, w_coord_t z, struct block_data blk);
+/* the same in a given dimension's world (not the active player's) */
+bool server_world_set_block_in(struct server_local* s, struct server_world* w,
+							   w_coord_t x, w_coord_t y, w_coord_t z,
+							   struct block_data blk);
 
 bool server_world_furthest_chunk(struct server_world* w, w_coord_t dist,
 								 w_coord_t px, w_coord_t pz, w_coord_t* x,

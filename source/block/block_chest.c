@@ -23,11 +23,8 @@
 #include "../network/server_out.h"
 #include "../network/inventory_logic.h"
 #include "../network/server_local.h"
+#include "block_chest.h"
 #include "blocks.h"
-
-#define CHEST_DOUBLE_LEFT 0x04
-#define CHEST_DOUBLE_RIGHT 0x08
-#define CHEST_DOUBLE_MASK (CHEST_DOUBLE_LEFT | CHEST_DOUBLE_RIGHT)
 
 static enum block_material getMaterial(struct block_info* this) {
 	return MATERIAL_WOOD;

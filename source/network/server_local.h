@@ -105,6 +105,17 @@ struct complex_block_pos {
 	int x, y, z;
 };
 
+/* the items of a deleted player, waiting until the area of its last
+ * position is loaded to become a chest there (see deleted_players.h) */
+#define MAX_PENDING_CHESTS 16
+struct pending_chest {
+	char key[SRPC_PLAYER_KEY_LEN]; /* its save, removed once placed */
+	enum world_dim dimension;
+	int x, y, z; /* feet */
+	struct item_data items[MAX_CHEST_SLOTS];
+	int item_count;
+};
+
 struct fluid_change {
 	w_coord_t x, y, z;
 	struct block_data blk;
@@ -289,6 +300,8 @@ struct server_local {
 	dict_entity_t entities;
 	struct complex_block_pos chest_pos[MAX_CHESTS];
 	struct item_data chest_items[MAX_CHESTS][MAX_CHEST_SLOTS];
+	struct pending_chest pending_chests[MAX_PENDING_CHESTS];
+	int pending_chest_count;
 	struct complex_block_pos dispenser_pos[MAX_DISPENSERS];
 	struct item_data dispenser_items[MAX_DISPENSERS][DISPENSER_SIZE_STORAGE];
 	bool dispenser_powered[MAX_DISPENSERS];

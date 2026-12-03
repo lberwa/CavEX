@@ -31,7 +31,11 @@
 #include "../../network/level_archive.h"
 #include "../../network/server_interface.h"
 #include "../../network/identity.h"
+#include "../../network/deleted_players.h"
 #include "../../network/legacy_players.h"
+#include "../../network/lobby_client.h"
+#include "../../network/players.h"
+#include "../../platform/time.h"
 #include "../../network/net_world.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
@@ -92,11 +96,73 @@ static void sworld_load(const char* path, const char* name) {
 	screen_set(&screen_load_world);
 }
 
+/* --- before a world opens: saves of deleted players are cleaned up --- */
+
+#define CHECK_TIMEOUT_MS 3000
+
+static bool checking;      /* waiting for the lobby's tombstones */
+static bool resume_open;   /* back from the assign screen: open the world */
+static ptime_t check_start;
+static char check_ids[LOBBY_MAX_QUERY][LOBBY_ID_LEN + 1];
+static int check_count;
+
+static bool account_linked(const char* account_id) {
+	const struct lobby_accounts* acc = lobby_client_accounts();
+	for(int i = 0; i < acc->count; i++)
+		if(!strcmp(acc->entries[i].id, account_id))
+			return true;
+	return false;
+}
+
+/* decide for every save, apply, then open the world. hits: the lobby's
+ * tombstones (none when offline) */
+static void sworld_cleanup_and_load(int hit_count,
+									const struct lobby_deleted* hits) {
+	enum deleted_action actions[LOBBY_MAX_QUERY];
+	for(int i = 0; i < check_count; i++) {
+		const struct lobby_deleted* hit = NULL;
+		for(int k = 0; k < hit_count && !hit; k++)
+			if(!strcmp(hits[k].id, check_ids[i]))
+				hit = hits + k;
+		actions[i] = deleted_players_decide(
+			players_find(check_ids[i]) != NULL,
+			players_is_deleted_local(check_ids[i]), hit,
+			hit && account_linked(hit->account));
+	}
+	deleted_players_apply(pending_path, check_count,
+						  (const char(*)[LOBBY_ID_LEN + 1])check_ids, actions);
+	sworld_load(pending_path, pending_name);
+}
+
+/* open the world in pending_path: ask the lobby about its player saves
+ * first (when online), the answer arrives in update */
+static void sworld_open(void) {
+	check_count = deleted_players_scan(pending_path, check_ids, LOBBY_MAX_QUERY);
+	if(check_count > 0 && lobby_client_state() == LOBBYC_ONLINE
+	   && lobby_client_deleted_query(check_count,
+									 (const char(*)[LOBBY_ID_LEN + 1])check_ids)) {
+		checking = true;
+		check_start = time_get();
+		return;
+	}
+	sworld_cleanup_and_load(0, NULL);
+}
+
+static void sworld_poll_check(void) {
+	static struct lobby_deleted hits[LOBBY_MAX_QUERY];
+	int count = 0;
+	int r = lobby_client_deleted_poll(&count, hits, LOBBY_MAX_QUERY);
+	bool late = time_diff_ms(check_start, time_get()) > CHECK_TIMEOUT_MS;
+	if(r == 0 && !late)
+		return;
+	checking = false;
+	sworld_cleanup_and_load(r == 1 ? count : 0, hits);
+}
+
 static void sworld_assigned(bool ok) {
-	if(ok)
-		sworld_load(pending_path, pending_name);
-	else
-		screen_set(&screen_select_world);
+	/* the world opens from the world list (which shows the wait) */
+	resume_open = ok;
+	screen_set(&screen_select_world);
 }
 
 static int sworld_compare_last_access(const void* lhs, const void* rhs) {
@@ -216,9 +282,18 @@ static void screen_sworld_reset(struct screen* s, int width, int height) {
 	scroll_offset = side_padding;
 	sworld_layout(height);
 
+	checking = false;
+	if(resume_open) {
+		resume_open = false;
+		sworld_open();
+	}
 }
 
 static void screen_sworld_update(struct screen* s, float dt) {
+	if(checking) {
+		sworld_poll_check();
+		return;
+	}
 	int view_w, view_h;
 	screen_viewport_size(0, &view_w, &view_h);
 	sworld_layout(view_h);
@@ -258,7 +333,7 @@ static void screen_sworld_update(struct screen* s, float dt) {
 				screen_assign_players_open(pending_path, pending_name,
 										   sworld_assigned);
 			else
-				sworld_load(pending_path, pending_name);
+				sworld_open();
 		}
 	}
 
@@ -337,6 +412,12 @@ static void screen_sworld_render2D(struct screen* s, int width, int height) {
 	icon_offset += gutil_control_icon(icon_offset, IB_GUI_UP, "Change selection");
 	icon_offset += gutil_control_icon(icon_offset, IB_GUI_CLICK, "Play world");
 	icon_offset += gutil_control_icon(icon_offset, IB_HOME, "Quit");
+
+	if(checking) {
+		const char* wait = "Checking players ...";
+		gutil_text((width - gutil_font_width(wait, 8 * GFX_GUI_SCALE)) / 2,
+				   height / 2, wait, 8 * GFX_GUI_SCALE, true);
+	}
 }
 
 struct screen screen_select_world = {

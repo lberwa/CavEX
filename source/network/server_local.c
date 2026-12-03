@@ -47,7 +47,9 @@
 #include "client_interface.h"
 #include "server_out.h"
 #include "net_host.h"
+#include "deleted_players.h"
 #include "player_save.h"
+#include "../block/block_chest.h"
 #include "protocol.h"
 #include "inventory_logic.h"
 #include "server_interface.h"
@@ -165,6 +167,172 @@ static void server_local_save_local_players(struct server_local* s) {
 		const struct server_player* p = s->players[i];
 		if(s->local_keys[i][0] && p->finished_loading)
 			player_save_store(level_dir, s->local_keys[i], p);
+	}
+}
+
+/* ------------------------------------------- chests of deleted players */
+
+static void pending_chests_path(const struct server_local* s, char* out,
+								size_t size) {
+	snprintf(out, size, "%s/players/%s", string_get_cstr(s->level_name),
+			 DELETED_PENDING_FILE);
+}
+
+/* the pending file lists the chests that are still to be placed */
+static void pending_chests_store(const struct server_local* s) {
+	char path[600];
+	pending_chests_path(s, path, sizeof(path));
+	if(s->pending_chest_count == 0) {
+		remove(path);
+		return;
+	}
+	FILE* f = fopen(path, "wb");
+	if(!f)
+		return;
+	for(int i = 0; i < s->pending_chest_count; i++)
+		fprintf(f, "%s\n", s->pending_chests[i].key);
+	fclose(f);
+}
+
+/* done with a deleted player: its save goes, so does its line */
+static void pending_chest_finish(struct server_local* s, int index) {
+	char save[700];
+	snprintf(save, sizeof(save), "%s/players/%s.dat",
+			 string_get_cstr(s->level_name), s->pending_chests[index].key);
+	remove(save);
+	s->pending_chests[index] = s->pending_chests[--s->pending_chest_count];
+	pending_chests_store(s);
+}
+
+/* world load: read the chests the menu queued, with the player's last
+ * position and items from its save */
+static void server_local_load_pending_chests(struct server_local* s) {
+	s->pending_chest_count = 0;
+	char path[600];
+	pending_chests_path(s, path, sizeof(path));
+	FILE* f = fopen(path, "rb");
+	if(!f)
+		return;
+
+	static struct server_player p;
+	static struct item_data items[INVENTORY_SIZE];
+	char line[64];
+	bool dropped = false;
+	while(fgets(line, sizeof(line), f)
+		  && s->pending_chest_count < MAX_PENDING_CHESTS) {
+		line[strcspn(line, "\r\n")] = 0;
+		if(!line[0])
+			continue;
+		memset(&p, 0, sizeof(p));
+		memset(items, 0, sizeof(items));
+		p.inventory.items = items;
+		p.inventory.capacity = INVENTORY_SIZE;
+		if(!player_save_load(string_get_cstr(s->level_name), line, &p)) {
+			dropped = true; /* no save (any more): nothing to place */
+			continue;
+		}
+		struct pending_chest* c = s->pending_chests + s->pending_chest_count++;
+		snprintf(c->key, sizeof(c->key), "%s", line);
+		c->dimension = p.dimension;
+		/* player y is the eye position, about 1.62 above the feet */
+		c->x = (int)floor(p.x);
+		c->y = (int)floor(p.y - 1.62 + 0.01);
+		c->z = (int)floor(p.z);
+		c->item_count = 0;
+		for(int i = 0; i < INVENTORY_SIZE && c->item_count < MAX_CHEST_SLOTS;
+			i++)
+			if(items[i].id > 0 && items[i].count > 0)
+				c->items[c->item_count++] = items[i];
+	}
+	fclose(f);
+	if(dropped)
+		pending_chests_store(s);
+}
+
+static bool block_is_air(struct server_world* w, int x, int y, int z) {
+	struct block_data b;
+	return y > 0 && y < WORLD_HEIGHT && server_world_get_block(w, x, y, z, &b)
+		&& b.type == BLOCK_AIR;
+}
+
+static bool block_is_ground(struct server_world* w, int x, int y, int z) {
+	struct block_data b;
+	return server_world_get_block(w, x, y, z, &b) && b.type != BLOCK_AIR;
+}
+
+/* a free spot for a chest near (x, y, z): air for the chest (and its right
+ * half at x-1 for a double chest), preferably on the ground. False if none
+ * is within reach. */
+static bool find_chest_spot(struct server_world* w, int x, int y, int z,
+							bool twin, int* out_x, int* out_y, int* out_z) {
+	static const int dys[] = {0, 1, -1, 2, -2, 3, -3};
+	for(int pass = 0; pass < 2; pass++) { /* 0: on the ground, 1: anywhere */
+		for(int r = 0; r <= 8; r++) {
+			for(int dx = -r; dx <= r; dx++) {
+				for(int dz = -r; dz <= r; dz++) {
+					if(abs(dx) != r && abs(dz) != r)
+						continue; /* only the ring of radius r */
+					for(size_t k = 0; k < sizeof(dys) / sizeof(dys[0]); k++) {
+						int cx = x + dx, cy = y + dys[k], cz = z + dz;
+						if(!block_is_air(w, cx, cy, cz)
+						   || (twin && !block_is_air(w, cx - 1, cy, cz)))
+							continue;
+						if(pass == 0
+						   && (!block_is_ground(w, cx, cy - 1, cz)
+							   || (twin && !block_is_ground(w, cx - 1, cy - 1, cz))))
+							continue;
+						*out_x = cx;
+						*out_y = cy;
+						*out_z = cz;
+						return true;
+					}
+				}
+			}
+		}
+	}
+	return false;
+}
+
+/* place the chests whose area is loaded now */
+static void server_local_place_pending_chests(struct server_local* s) {
+	for(int i = 0; i < s->pending_chest_count; i++) {
+		struct pending_chest* c = s->pending_chests + i;
+		if(c->item_count == 0) {
+			pending_chest_finish(s, i--); /* nothing to keep */
+			continue;
+		}
+		struct server_world* w = &s->worlds[WDIM_IDX(c->dimension)];
+		struct block_data probe;
+		if(!w->initialized
+		   || !server_world_get_block(w, c->x, c->y, c->z, &probe))
+			continue; /* not loaded yet */
+
+		int storage = -1;
+		for(int k = 0; k < MAX_CHESTS && storage < 0; k++)
+			if(s->chest_pos[k].y < 0)
+				storage = k;
+		bool twin = c->item_count > CHEST_SIZE_STORAGE;
+		int x, y, z;
+		if(storage < 0 || !find_chest_spot(w, c->x, c->y, c->z, twin, &x, &y, &z))
+			continue; /* no room (yet): try again later */
+
+		s->chest_pos[storage] = (struct complex_block_pos) {x, y, z};
+		memset(s->chest_items[storage], 0, sizeof(s->chest_items[storage]));
+		memcpy(s->chest_items[storage], c->items,
+			   sizeof(c->items[0]) * (size_t)c->item_count);
+		/* facing 0: the right half of a double chest is at x - 1 */
+		server_world_set_block_in(s, w, x, y, z,
+								  (struct block_data) {
+									  .type = BLOCK_CHEST,
+									  .metadata = twin ? CHEST_DOUBLE_LEFT : 0,
+								  });
+		if(twin)
+			server_world_set_block_in(s, w, x - 1, y, z,
+									  (struct block_data) {
+										  .type = BLOCK_CHEST,
+										  .metadata = CHEST_DOUBLE_RIGHT,
+									  });
+		pending_chest_finish(s, i--);
 	}
 }
 
@@ -3392,6 +3560,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 					}
 
 				chest_archive_read(s->chest_pos, s->chest_items[0], s->level_name);
+				server_local_load_pending_chests(s);
 					dispenser_archive_read(s->dispenser_pos, s->dispenser_items[0], s->level_name);
 					/* A powered dispenser loaded from disk has no rising edge. */
 				for(int i = 0; i < MAX_DISPENSERS; i++)
@@ -5029,6 +5198,14 @@ static void* server_local_thread(void* user) {
 			server_stats.world_ready
 				= s->world_initialized && s->players[0]->finished_loading;
 		}
+		/* chests of deleted players, once their area is loaded */
+		static unsigned chest_ticks = 0;
+		if(s->world_initialized && s->pending_chest_count > 0
+		   && ++chest_ticks >= 20) {
+			chest_ticks = 0;
+			server_local_place_pending_chests(s);
+		}
+
 		/* autosave remote players once a minute (crash / power loss) */
 		static unsigned save_ticks = 0;
 		if(s->world_initialized && s->remote_count > 0

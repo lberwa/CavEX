@@ -9252,7 +9252,12 @@ bool server_world_find_spawn(struct server_world* w, w_coord_t x0, w_coord_t z0,
 }
 
 bool server_world_set_block(struct server_local* s, w_coord_t x, w_coord_t y, w_coord_t z, struct block_data blk) {
-    struct server_world* w = AWORLD(s);
+	return server_world_set_block_in(s, AWORLD(s), x, y, z, blk);
+}
+
+bool server_world_set_block_in(struct server_local* s, struct server_world* w,
+							   w_coord_t x, w_coord_t y, w_coord_t z,
+							   struct block_data blk) {
 	assert(w);
 	if(y < 0 || y >= WORLD_HEIGHT)
 		return false;

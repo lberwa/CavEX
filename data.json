@@ -3072,6 +3072,10 @@
       "source/block/block_chest.c"
     ],
     [
+      "source/block/block_chest.h",
+      "source/block/block_chest.h"
+    ],
+    [
       "source/block/blocks_data.h",
       "source/block/blocks_data.h"
     ],
@@ -3886,6 +3890,18 @@
     [
       "source/network/test_legacy.c",
       "source/network/test_legacy.c"
+    ],
+    [
+      "source/network/deleted_players.c",
+      "source/network/deleted_players.c"
+    ],
+    [
+      "source/network/deleted_players.h",
+      "source/network/deleted_players.h"
+    ],
+    [
+      "source/network/test_deleted.c",
+      "source/network/test_deleted.c"
     ],
     [
       "source/lobby/lobby_server.c",

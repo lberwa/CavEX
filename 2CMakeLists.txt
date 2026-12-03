@@ -338,6 +338,7 @@ set(CAVEX_SOURCES
 				source/network/lobby_client.c
 				source/network/players.c
 				source/network/legacy_players.c
+				source/network/deleted_players.c
 				source/network/lobby_proto.c
 				source/platform/device_id.c
 				source/run_python.c
@@ -492,6 +493,15 @@ if(IS_PC_BUILD AND NOT WIN32)
     set_target_properties(test_players PROPERTIES C_STANDARD 99)
     target_compile_definitions(test_players PRIVATE PLAYERS_TESTING=1 PLATFORM_PC)
     target_link_libraries(test_players m)
+
+    # Cleaning up the saves of deleted players in a world.
+    add_executable(test_deleted
+        source/network/test_deleted.c
+        source/network/deleted_players.c
+    )
+    target_include_directories(test_deleted PRIVATE source)
+    set_target_properties(test_deleted PROPERTIES C_STANDARD 99)
+    target_compile_definitions(test_deleted PRIVATE DELETED_TESTING=1 PLATFORM_PC)
 
     # Network diagnostics: list LAN worlds / join a host as a probe client.
     add_executable(net_probe
