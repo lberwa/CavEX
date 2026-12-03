@@ -69,6 +69,9 @@ bool players_name_valid(const char* name);
 /* no other local player has this name (any case); except_id may be NULL */
 bool players_name_free_local(const char* name, const char* except_id);
 bool players_create_local(const char* name, char out_id[LOBBY_ID_LEN + 1]);
+/* a fresh id that no player of this console has (for a new account player
+ * made on this console) */
+void players_new_id(char out_id[LOBBY_ID_LEN + 1]);
 bool players_rename_local(const char* id, const char* name);
 /* deletes a local player for good and remembers its id (local tombstone) */
 bool players_delete_local(const char* id);

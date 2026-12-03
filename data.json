@@ -1028,6 +1028,10 @@
       "source/game/gui/screen_assign_players.c"
     ],
     [
+      "source/game/gui/screen_new_player.c",
+      "source/game/gui/screen_new_player.c"
+    ],
+    [
       "source/qrcodegen/qrcodegen.c",
       "source/qrcodegen/qrcodegen.c"
     ],

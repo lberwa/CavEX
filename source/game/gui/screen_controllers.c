@@ -59,7 +59,7 @@ static void controller_menu_select(int option) {
                 all_filled = false;
         if(all_filled) {
             sound_play(pcm_click);
-            /* next: every local player picks an account player or guest */
+            /* next: every local player says who they are */
             menu_screen_set(&screen_profiles);
         }
         return;

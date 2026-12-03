@@ -250,13 +250,17 @@ bool players_name_free_local(const char* name, const char* except_id) {
 	return true;
 }
 
+void players_new_id(char out_id[LOBBY_ID_LEN + 1]) {
+	do
+		random_player_id(out_id);
+	while(players_find(out_id) || players_is_deleted_local(out_id));
+}
+
 bool players_create_local(const char* name, char out_id[LOBBY_ID_LEN + 1]) {
 	if(!players_name_valid(name) || !players_name_free_local(name, NULL)
 	   || local_count >= PLAYERS_MAX_LOCAL)
 		return false;
-	do
-		random_player_id(out_id);
-	while(players_find(out_id) || players_is_deleted_local(out_id));
+	players_new_id(out_id);
 	add_local(out_id, name);
 	store();
 	return true;
@@ -371,9 +375,7 @@ bool players_rekey(const char* old_id, char new_id[LOBBY_ID_LEN + 1],
 	int i = find_local(old_id);
 	if(i < 0)
 		return false;
-	do
-		random_player_id(new_id);
-	while(players_find(new_id) || players_is_deleted_local(new_id));
+	players_new_id(new_id);
 	if(saves_dir)
 		rename_saves(saves_dir, old_id, new_id);
 	snprintf(locals[i].id, sizeof(locals[i].id), "%s", new_id);
