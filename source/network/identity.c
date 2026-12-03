@@ -28,6 +28,7 @@
 #include "../game/game_state.h"
 #include "../platform/device_id.h"
 #include "identity.h"
+#include "players.h"
 
 #define ID_KEY "settings.console_id"
 #define SECRET_KEY "settings.console_secret"
@@ -165,38 +166,36 @@ const char* identity_secret(void) {
 	return secret;
 }
 
-const char* identity_local_profile(int index) {
-	if(index < 0 || index >= 4 || !gstate.settings.profile_id[index][0])
+/* the player picked for a slot, NULL if none (or it is gone) */
+static const struct player_entry* slot_player(int index) {
+	if(index < 0 || index >= 4)
 		return NULL;
-	return gstate.settings.profile_id[index];
+	return players_find(gstate.settings.profile_id[index]);
+}
+
+const char* identity_local_profile(int index) {
+	const struct player_entry* p = slot_player(index);
+	return p ? p->id : NULL;
+}
+
+bool identity_local_is_account(int index) {
+	const struct player_entry* p = slot_player(index);
+	return p && p->kind == PLAYER_ACCOUNT;
+}
+
+int identity_first_local_slot(int slots) {
+	for(int i = 0; i < slots && i < 4; i++)
+		if(!identity_local_is_account(i))
+			return i;
+	return -1;
 }
 
 void identity_local_name(int index, char* out, size_t size) {
-	if(identity_local_profile(index) && gstate.settings.profile_name[index][0]) {
-		snprintf(out, size, "%.16s", gstate.settings.profile_name[index]);
-		return;
-	}
-	/* guest: the settings name, split-screen partners get a suffix */
-	char base[17];
-	identity_player_name(base, sizeof(base));
-	if(index <= 0)
-		snprintf(out, size, "%.16s", base);
+	const struct player_entry* p = slot_player(index);
+	if(p)
+		snprintf(out, size, "%.16s", p->name);
 	else
-		snprintf(out, size, "%.14s_%c", base, (char)('1' + index));
-}
-
-void identity_player_name(char* out, size_t size) {
-	const char* base = gstate.settings.player_name[0]
-		? gstate.settings.player_name
-		: "Player";
-	const char* p = identity_profile();
-	if(p) {
-		/* keep the profile visible even if the name is long */
-		int keep = 16 - 1 - (int)strlen(p);
-		snprintf(out, size, "%.*s-%s", keep > 0 ? keep : 0, base, p);
-	} else {
-		snprintf(out, size, "%.16s", base);
-	}
+		snprintf(out, size, "Player%d", index + 1);
 }
 
 void identity_tag(char out[5]) {

@@ -697,6 +697,9 @@ int main(int argc, char **argv)
 		return dedicated_run(&cli);
 #endif
 
+	/* first start: two local players to pick from */
+	players_ensure_defaults();
+
 	input_init();
 	blocks_init();
 	items_init();

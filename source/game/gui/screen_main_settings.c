@@ -26,7 +26,6 @@
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
 #include "../game_state.h"
-#include "../../config.h"
 
 enum {
     MAIN,
@@ -43,7 +42,6 @@ enum {
 	START_FULLSCREEN,
 	VERSION,
 	DEBUG_SET,
-	EDIT_NAME,
 	ACCOUNTS,
 };
 
@@ -57,8 +55,6 @@ static void screen_msettings_reset(struct screen* s, int width, int height) {
 	gstate_set_capture_input_all(false);
 
     menu = MAIN;
-	/* persists the name after returning from the keyboard */
-	config_save_settings(&gstate.config_user);
 }
 
 /* Buttons are laid out and clicked in render2D (same coordinates as the
@@ -84,12 +80,6 @@ static void do_set(int s) {
 	switch (s) {
 		case QUIT:
 		screen_back();
-		break;
-
-		case EDIT_NAME:
-		screen_keyboard_open(gstate.settings.player_name,
-							 sizeof(gstate.settings.player_name),
-							 "Multiplayer name", &screen_msettings);
 		break;
 
 		case DEBUG_SET:
@@ -152,11 +142,6 @@ static void screen_msettings_render2D(struct screen* s, int width, int height) {
 			gutil_button(width/2 + 50, height/2 - 25, 300, 50,
 						 "Online accounts", &set, ACCOUNTS, 1, 1);
 
-			static char name_label[40];
-			snprintf(name_label, sizeof(name_label), "Guest name: %s",
-					 gstate.settings.player_name);
-			gutil_button(width/2 - 350, height/2 + 50, 300, 50, name_label,
-						 &set, EDIT_NAME, 0, 2);
 			/* Back last, bottom right */
 			gutil_button(width/2 + 50,  height/2 + 50, 300, 50, "Back", &set, QUIT, 1, 2);
         }

@@ -73,12 +73,10 @@ struct game_state {
 		float dig_volume;
 		bool bg_music_enabled;
 		bool creative_all_items;
-		/* multiplayer identity of this console (remote player save file) */
-		char player_name[17];
 		/* online friends service, "host[:port]"; empty = offline */
 		char lobby_server[64];
-		/* account player picked per local player slot (id empty = guest,
-		 * LAN and local play only); the name is kept for offline use */
+		/* player (local or account) picked per local player slot; the
+		 * name is kept for display */
 		char profile_id[4][17];
 		char profile_name[4][17];
 	} settings;

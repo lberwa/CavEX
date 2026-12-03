@@ -27,6 +27,7 @@
  *   config; proves to the lobby service that this console owns its id.
  * - tag: first 4 characters of the id, shown next to names ("Lew #3F2A"). */
 
+#include <stdbool.h>
 #include <stddef.h>
 
 #define IDENTITY_ID_LEN 16
@@ -44,12 +45,15 @@ void identity_player_key(int index, char* out, size_t size);
 /* CAVEX_PROFILE environment variable (sanitized) or NULL. A profile is a
  * second identity on the same machine: own id, own secret, name suffix. */
 const char* identity_profile(void);
-/* multiplayer name of player 0 (settings name, "-profile" appended), max 16 */
-void identity_player_name(char* out, size_t size);
-/* account player id picked for local slot index, NULL for a guest */
+/* id of the player (local or account) picked for local slot index, NULL if
+ * the slot has none */
 const char* identity_local_profile(int index);
-/* name of local slot index: the picked account player's name, or for a
- * guest the settings name ("Name", "Name_2", ...) */
+/* the slot plays as an account player (only those play online) */
+bool identity_local_is_account(int index);
+/* first of the first `slots` slots that is no account player, -1 if all
+ * are (online play needs all) */
+int identity_first_local_slot(int slots);
+/* name of the player of local slot index ("PlayerN" if it has none) */
 void identity_local_name(int index, char* out, size_t size);
 
 #endif

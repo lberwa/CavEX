@@ -66,7 +66,7 @@ static void next_slot(void) {
 	int n = splitscreen_player_count();
 	for(int k = 1; k <= n; k++) {
 		int s = (for_slot + k) % n;
-		if(identity_local_profile(s)) {
+		if(identity_local_is_account(s)) {
 			for_slot = s;
 			return;
 		}
@@ -84,10 +84,10 @@ static void screen_friends_reset(struct screen* s, int width, int height) {
 	gstate_set_capture_input_all(false);
 	requested = ARG_NONE;
 	page = 0;
-	if(!identity_local_profile(for_slot)
+	if(!identity_local_is_account(for_slot)
 	   || for_slot >= splitscreen_player_count()) {
 		for_slot = 0;
-		if(!identity_local_profile(0))
+		if(!identity_local_is_account(0))
 			next_slot();
 	}
 }
@@ -144,7 +144,7 @@ static void screen_friends_render2D(struct screen* s, int width, int height) {
 	gutil_text_fit(vw / 2, 46, info, 14, vw - 20);
 
 	int x0 = (vw - 440) / 2, bh = 34, pitch = 40;
-	bool has_player = identity_local_profile(for_slot) != NULL;
+	bool has_player = identity_local_is_account(for_slot);
 
 	if(has_player) {
 		char name[17];
@@ -182,7 +182,7 @@ static void screen_friends_render2D(struct screen* s, int width, int height) {
 
 	const char* hint = NULL;
 	if(!has_player)
-		hint = "Guests have no friends list - pick an account player";
+		hint = "Local players play in LAN only - sync them to an account";
 	else if(shown == 0 && lobby_client_state() == LOBBYC_ONLINE)
 		hint = "No friends yet - add them on the web site";
 	if(hint)

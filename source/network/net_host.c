@@ -58,7 +58,7 @@ struct host_conn {
 	enum conn_state state;
 	int nslots;
 	uint16_t slots[PROTO_MAX_LOCAL_PLAYERS];
-	/* account players of this connection ("" = guest) */
+	/* players of this connection (local or account), "" = none */
 	char profiles[PROTO_MAX_LOCAL_PLAYERS][17];
 	char peer[32];
 	uint32_t accepted_ms;

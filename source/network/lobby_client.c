@@ -729,8 +729,11 @@ static void sync_presence(void) {
 		}
 	}
 
-	/* the host is the first account player; guests cannot host for friends */
-	bool hosting = net_host_running() && net_host_friends() && n > 0;
+	/* online only account players play: a world is announced to friends
+	 * when every slot of this console is one; the host is the first */
+	int slots = splitscreen_player_count();
+	bool hosting = net_host_running() && net_host_friends() && n > 0
+		&& identity_first_local_slot(slots) < 0;
 	uint16_t count = (uint16_t)(net_host_remote_players() + 1);
 	if(hosting
 	   && (!host_announced || count != host_announced_players
@@ -924,10 +927,15 @@ bool lobby_client_join(const char* host_player_id) {
 		return false;
 	}
 	int n = local_players(ids);
-	if(n == 0) {
+	int local = identity_first_local_slot(splitscreen_player_count());
+	if(n == 0 || local >= 0) {
+		char name[LOBBY_NAME_LEN + 1];
+		identity_local_name(local >= 0 ? local : 0, name, sizeof(name));
 		join_result = -1;
 		snprintf(join_text, sizeof(join_text),
-				 "Guests can only play on the LAN");
+				 "%s is a local player - sync them to an account to play "
+				 "online",
+				 name);
 		return false;
 	}
 	struct lobby_cmd* c = new_cmd(CMD_JOIN);

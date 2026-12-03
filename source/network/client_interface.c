@@ -1131,7 +1131,7 @@ static void clin_send_settings(void) {
 #else
 	bool no_damage = false;
 #endif
-	/* account player names, or "Name", "Name_2", ... for guests */
+	/* the names of the players picked for the slots */
 	char names[4][17];
 	bool names_same = true;
 	for(int i = 0; i < 4; i++) {
