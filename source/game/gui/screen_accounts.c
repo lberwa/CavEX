@@ -27,6 +27,7 @@
 #include "../../graphics/gfx_settings.h"
 #include "../../graphics/gui_util.h"
 #include "../../network/lobby_client.h"
+#include "../../network/players.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
 #include "../../platform/texture.h"
@@ -43,6 +44,9 @@
 #define ARG_BACK (-1)
 #define ARG_LINK (-2)
 #define ARG_UNLINK 100
+#define ARG_MOVE_ALL (-3)
+#define ARG_CHOOSE (-4)
+#define ARG_NOT_NOW (-5)
 
 static int requested = ARG_NONE;
 static char confirm_unlink[LOBBY_ID_LEN + 1];
@@ -50,6 +54,12 @@ static char line[96];
 static ptime_t line_time;
 static bool line_set = false;
 static char row_labels[AC_ROWS][64];
+/* accounts already seen here: a new one means a link just happened */
+static char known_ids[LOBBY_MAX_ACCOUNTS][LOBBY_ID_LEN + 1];
+static int known_count;
+/* a new account while local players exist: offer to move them */
+static char offer_id[LOBBY_ID_LEN + 1];
+static char offer_title[96];
 
 static void ac_select(int arg) {
 	sound_play(pcm_click);
@@ -62,12 +72,39 @@ static void ac_say(const char* text) {
 	line_set = true;
 }
 
+static void remember_accounts(void) {
+	const struct lobby_accounts* acc = lobby_client_accounts();
+	known_count = acc->count;
+	for(int i = 0; i < acc->count; i++)
+		snprintf(known_ids[i], LOBBY_ID_LEN + 1, "%s", acc->entries[i].id);
+}
+
+/* a just linked account and local players on this console: offer to move
+ * them there (normally all players are account players) */
+static void check_new_account(void) {
+	const struct lobby_accounts* acc = lobby_client_accounts();
+	for(int i = 0; i < acc->count && !offer_id[0]; i++) {
+		bool known = false;
+		for(int k = 0; k < known_count && !known; k++)
+			known = !strcmp(known_ids[k], acc->entries[i].id);
+		if(!known && players_local_count() > 0) {
+			snprintf(offer_id, sizeof(offer_id), "%s", acc->entries[i].id);
+			snprintf(offer_title, sizeof(offer_title),
+					 "Move your local players to %s?", acc->entries[i].name);
+			gutil_button_new_menu();
+		}
+	}
+	remember_accounts();
+}
+
 static void screen_accounts_reset(struct screen* s, int width, int height) {
 	gutil_button_new_menu();
 	input_pointer_enable(true);
 	gstate_set_capture_input_all(false);
 	requested = ARG_NONE;
 	confirm_unlink[0] = 0;
+	offer_id[0] = 0;
+	remember_accounts();
 }
 
 static void screen_accounts_update(struct screen* s, float dt) {
@@ -77,10 +114,23 @@ static void screen_accounts_update(struct screen* s, float dt) {
 	if(line_set && time_diff_ms(line_time, time_get()) > 6000)
 		line_set = false;
 
+	check_new_account();
+
 	if(requested != ARG_NONE) {
 		int r = requested;
 		requested = ARG_NONE;
 		const struct lobby_accounts* acc = lobby_client_accounts();
+		if(offer_id[0]) {
+			char id[LOBBY_ID_LEN + 1];
+			snprintf(id, sizeof(id), "%s", offer_id);
+			offer_id[0] = 0;
+			gutil_button_new_menu();
+			if(r == ARG_MOVE_ALL)
+				screen_manage_players_sync_all(&screen_accounts, id);
+			else if(r == ARG_CHOOSE)
+				screen_manage_players_open(&screen_accounts);
+			return;
+		}
 		if(r == ARG_BACK) {
 			screen_set(&screen_msettings);
 			return;
@@ -133,6 +183,27 @@ static void screen_accounts_render2D(struct screen* s, int width, int height) {
 
 	int seconds;
 	const char* code = lobby_client_link_code(&seconds);
+	if(offer_id[0]) {
+		gutil_text_fit(vw / 2, top + 10, offer_title, 16, vw - 20);
+		gutil_text_fit(vw / 2, top + 36,
+					   "Account players play online with your friends", 14,
+					   vw - 20);
+		gutil_button(x0, top + 70, 440, bh, "Move all (recommended)", ac_select,
+					 ARG_MOVE_ALL, 0, 0);
+		gutil_button(x0, top + 70 + pitch, 440, bh, "Choose", ac_select,
+					 ARG_CHOOSE, 0, 1);
+		gutil_button(x0, top + 70 + 2 * pitch, 440, bh, "Not now", ac_select,
+					 ARG_NOT_NOW, 0, 2);
+		gutil_button_update();
+		gutil_button_render();
+		gutil_fit_end(width, height);
+		if(ptr) {
+			gfx_bind_texture_virtual(&texture_pointer);
+			gutil_texquad_rt_any(ptr_x, ptr_y, glm_rad(pa), 0, 0, 256, 256,
+								 48 * GFX_GUI_SCALE, 48 * GFX_GUI_SCALE);
+		}
+		return;
+	}
 	if(code[0]) {
 		/* the code replaces the list until it is confirmed on the site:
 		 * QR code on the left (scan with a phone), the code to type in as a

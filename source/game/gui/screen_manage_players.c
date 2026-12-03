@@ -139,6 +139,15 @@ void screen_manage_players_open(struct screen* back) {
 	screen_set(&screen_manage_players);
 }
 
+static void start_sync(const char* account_id);
+
+void screen_manage_players_sync_all(struct screen* back,
+									const char* account_id) {
+	screen_manage_players_open(back);
+	sync_all = true;
+	start_sync(account_id);
+}
+
 /* ------------------------------------------------------------ the jobs */
 
 static void start_job(enum pl_job j) {

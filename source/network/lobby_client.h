@@ -62,7 +62,7 @@ const char* lobby_client_status(void);
 uint32_t lobby_client_version(void);
 /* accounts linked to this device (last known list while offline) */
 const struct lobby_accounts* lobby_client_accounts(void);
-/* friends of the account player in local slot (empty for a guest) */
+/* friends of the account player in local slot (empty for a local player) */
 const struct lobby_list* lobby_client_friends_of(int slot);
 /* friends of all local account players together, without duplicates */
 const struct lobby_list* lobby_client_friends(void);

@@ -72,7 +72,8 @@ struct proto_hello {
 	uint8_t num_local;
 	char names[PROTO_MAX_LOCAL_PLAYERS][PROTO_NAME_LEN + 1];
 	char console_id[17]; /* identity of the console (save file key) */
-	/* account player per local player, "" for guests (save file key);
+	/* player id per local player (local or account), "" if the slot has
+	 * none (save file key "p_<id>");
 	 * trailing field, older hosts simply do not read it */
 	char profile_ids[PROTO_MAX_LOCAL_PLAYERS][17];
 };

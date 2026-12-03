@@ -68,7 +68,7 @@ void cli_print_help(const char* program) {
 	printf("  --seed <seed>       seed for a new world (number or text)\n\n");
 	printf("<world> is the world's name or its folder in paths.worlds.\n");
 	printf("Console commands while running: help, list, friends, accounts, "
-		   "link, use <player>, stop\n");
+		   "link, use <player|none>, stop\n");
 }
 
 bool cli_parse(int argc, char** argv, struct cli_options* out) {
@@ -201,7 +201,7 @@ static void console_command(char* line) {
 	} else if(!strcmp(cmd, "friends")) {
 		printf("lobby: %s\n", lobby_client_status());
 		if(!identity_local_profile(0)) {
-			printf("  the server plays as a guest; pick an account player "
+			printf("  the server has no host player; pick an account player "
 				   "with 'use <player>' (see: accounts)\n");
 		} else {
 			const struct lobby_list* fl = lobby_client_friends();
@@ -225,7 +225,7 @@ static void console_command(char* line) {
 			printf("  no account linked (use: link)\n");
 		printf("  hosting as: %s\n", identity_local_profile(0)
 										 ? gstate.settings.profile_name[0]
-										 : "guest (LAN only)");
+										 : "nobody (LAN only)");
 	} else if(!strcmp(cmd, "link")) {
 		if(lobby_client_state() != LOBBYC_ONLINE)
 			printf("not connected to the lobby: %s\n", lobby_client_status());
@@ -252,7 +252,8 @@ static void console_command(char* line) {
 				}
 			}
 		}
-		if(!strcasecmp(who, "guest")) {
+		/* no host player: the world is in the LAN only */
+		if(!strcasecmp(who, "none")) {
 			gstate.settings.profile_id[0][0] = 0;
 			gstate.settings.profile_name[0][0] = 0;
 			found = true;
@@ -261,13 +262,13 @@ static void console_command(char* line) {
 			config_save_settings(&gstate.config_user);
 			printf("hosting as %s\n", gstate.settings.profile_id[0][0]
 										  ? gstate.settings.profile_name[0]
-										  : "guest (LAN only)");
+										  : "nobody (LAN only)");
 		} else {
 			printf("no player '%s' in the linked accounts (see: accounts)\n",
 				   who);
 		}
 	} else if(!strcmp(cmd, "help")) {
-		printf("commands: list, friends, accounts, link, use <player|guest>, "
+		printf("commands: list, friends, accounts, link, use <player|none>, "
 			   "stop\n");
 	} else {
 		printf("unknown command '%s' (try: help)\n", cmd);
@@ -389,7 +390,7 @@ int dedicated_run(const struct cli_options* opt) {
 		if(ls != last_lobby && ls != LOBBYC_CONNECTING) {
 			printf("lobby: %s\n", lobby_client_status());
 			if(ls == LOBBYC_ONLINE && !identity_local_profile(0))
-				printf("lobby: hosting as guest - friends cannot see this "
+				printf("lobby: no host player - friends cannot see this "
 					   "world (see: accounts, link, use)\n");
 			fflush(stdout);
 		}

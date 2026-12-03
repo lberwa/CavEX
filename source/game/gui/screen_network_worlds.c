@@ -333,7 +333,7 @@ static void screen_nworlds_render2D(struct screen* s, int width, int height) {
 	if(shown == 0 && browsing && !connecting) {
 		const char* hint = "Open a world to LAN in its game settings";
 		if(lobby_client_state() == LOBBYC_ONLINE && !lobby_client_has_player())
-			hint = "No LAN worlds (guests see LAN worlds only)";
+			hint = "No LAN worlds (local players see LAN worlds only)";
 		else if(lobby_client_state() == LOBBYC_ONLINE)
 			hint = "No LAN worlds, no friend is hosting";
 		gutil_text_fit(vw / 2, top + 10, hint, 14, vw - 20);
