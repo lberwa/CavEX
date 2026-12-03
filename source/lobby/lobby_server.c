@@ -851,6 +851,9 @@ static void handle_join(struct lconn* lc, struct wire_reader* r) {
 			  players[host].name);
 }
 
+static void handle_player_request(struct lconn* lc, uint8_t type,
+								  struct wire_reader* r);
+
 /* which of these players were deleted? (a console cleaning up a world) */
 static void handle_deleted_query(struct lconn* lc, struct wire_reader* r) {
 	char ids[LOBBY_MAX_QUERY][LOBBY_ID_LEN + 1];
@@ -945,6 +948,12 @@ static bool handle_frames(struct lconn* lc) {
 					break;
 				case LMSG_JOIN: handle_join(lc, &r); break;
 				case LMSG_DELETED_QUERY: handle_deleted_query(lc, &r); break;
+				case LMSG_PLAYER_CREATE:
+				case LMSG_PLAYER_RENAME:
+				case LMSG_PLAYER_DECOUPLE:
+				case LMSG_PLAYER_DELETE:
+					handle_player_request(lc, type, &r);
+					break;
 				default: break;
 			}
 		}
@@ -1187,6 +1196,124 @@ static void delete_account(int acc) {
 	free(linked);
 }
 
+/* ----------------------------------------------- creating and renaming */
+
+/* add a player to account acc. id: the id a console picked for it (kept so
+ * its saves stay valid), or NULL for a new one. index gets its index. The
+ * same rules hold for the web site and for consoles. */
+static enum lobby_player_result create_player(int acc, const char* id,
+											  const char* name, int* index) {
+	if(id && (!valid_hex(id, LOBBY_ID_LEN) || find_player(id) >= 0))
+		return LPR_ID_TAKEN;
+	if(id && find_tombstone(id))
+		return LPR_DELETED;
+	if(!valid_player_name(name))
+		return LPR_BAD_NAME;
+	if(account_player_count(acc) >= LOBBY_MAX_PLAYERS)
+		return LPR_FULL;
+	if(account_has_name(acc, name, -1))
+		return LPR_NAME_TAKEN;
+	if(!grow((void**)&players, &player_count, &player_cap, sizeof(*players)))
+		return LPR_FULL; /* out of memory: no room either */
+
+	struct player* p = players + player_count;
+	if(id) {
+		snprintf(p->id, sizeof(p->id), "%s", id);
+	} else {
+		do
+			random_id(p->id);
+		while(find_player(p->id) >= 0 || find_tombstone(p->id));
+	}
+	snprintf(p->name, sizeof(p->name), "%s", name);
+	p->account = acc;
+	*index = player_count++;
+	data_save();
+	account_changed(acc);
+	lobby_log("player '%s' added to '%s'", p->name, accounts[acc].name);
+	return LPR_OK;
+}
+
+static enum lobby_player_result rename_player(int p, const char* name) {
+	if(!valid_player_name(name))
+		return LPR_BAD_NAME;
+	if(account_has_name(players[p].account, name, p))
+		return LPR_NAME_TAKEN;
+	lobby_log("player '%s' renamed to '%s'", players[p].name, name);
+	snprintf(players[p].name, sizeof(players[p].name), "%s", name);
+	data_save();
+	account_changed(players[p].account);
+	return LPR_OK;
+}
+
+/* the admin port's words for a result (the web site relies on them) */
+static const char* player_result_text(enum lobby_player_result r) {
+	switch(r) {
+		case LPR_OK: return "ok";
+		case LPR_ID_TAKEN: return "id taken";
+		case LPR_DELETED: return "deleted";
+		case LPR_NAME_TAKEN: return "name taken";
+		case LPR_FULL: return "too many players";
+		case LPR_NOT_LINKED: return "console not linked";
+		case LPR_BAD_NAME: return "bad player name";
+		case LPR_NO_SUCH_PLAYER: return "no such player";
+	}
+	return "error";
+}
+
+/* LMSG_PLAYER_*: a console manages the players of its accounts */
+static void handle_player_request(struct lconn* lc, uint8_t type,
+								  struct wire_reader* r) {
+	const struct device* d = devices + lc->device;
+	char account[LOBBY_ID_LEN + 1] = "";
+	char id[LOBBY_ID_LEN + 2] = "";
+	char name[LOBBY_NAME_LEN + 2] = "";
+	bool ok;
+	switch(type) {
+		case LMSG_PLAYER_CREATE:
+			ok = lobby_read_player_create(r, account, id, name);
+			break;
+		case LMSG_PLAYER_RENAME: ok = lobby_read_player_rename(r, id, name); break;
+		default: ok = lobby_read_id(r, id); break;
+	}
+	if(!ok)
+		return;
+
+	enum lobby_player_result res;
+	if(type == LMSG_PLAYER_CREATE) {
+		int acc = find_account_id(account);
+		int p;
+		res = acc < 0 || !device_has_account(d, acc)
+			? LPR_NOT_LINKED
+			: create_player(acc, id, name, &p);
+	} else {
+		int p = find_player(id);
+		if(p < 0)
+			res = LPR_NO_SUCH_PLAYER;
+		else if(!device_has_account(d, players[p].account))
+			res = LPR_NOT_LINKED;
+		else if(type == LMSG_PLAYER_RENAME)
+			res = rename_player(p, name);
+		else if(type == LMSG_PLAYER_DELETE) {
+			lobby_log("device %s: player '%s' deleted", d->id, players[p].name);
+			delete_player(p);
+			res = LPR_OK;
+		} else {
+			/* decouple: the player lives on as a local player of this
+			 * console only, so no tombstone */
+			int acc = players[p].account;
+			lobby_log("device %s: player '%s' decoupled", d->id,
+					  players[p].name);
+			drop_player(p);
+			data_save();
+			account_changed(acc);
+			res = LPR_OK;
+		}
+	}
+	size_t f = net_conn_begin(&lc->c, (enum proto_msg)LMSG_PLAYER_RESULT);
+	lobby_write_player_result(&lc->c.out, type, id, (uint8_t)res);
+	net_conn_end(&lc->c, f);
+}
+
 static char* next_token(char** s) {
 	while(**s == ' ' || **s == '\t')
 		(*s)++;
@@ -1243,25 +1370,12 @@ static bool admin_command(char* line, JSON_Object* out) {
 		char* name = rest_of_line(&s);
 		if(acc < 0)
 			return admin_fail(out, "no such account");
-		if(!valid_player_name(name))
-			return admin_fail(out, "bad player name");
-		if(account_player_count(acc) >= LOBBY_MAX_PLAYERS)
-			return admin_fail(out, "too many players");
-		if(account_has_name(acc, name, -1))
-			return admin_fail(out, "name taken");
-		if(!grow((void**)&players, &player_count, &player_cap,
-				 sizeof(*players)))
-			return admin_fail(out, "out of memory");
-		struct player* p = players + player_count++;
-		random_id(p->id);
-		snprintf(p->name, sizeof(p->name), "%s", name);
-		p->account = acc;
-		data_save();
-		account_changed(acc);
-		lobby_log("admin: player '%s' added to '%s'", p->name,
-				  accounts[acc].name);
+		int p;
+		enum lobby_player_result res = create_player(acc, NULL, name, &p);
+		if(res != LPR_OK)
+			return admin_fail(out, player_result_text(res));
 		admin_ok(out);
-		json_object_set_string(out, "id", p->id);
+		json_object_set_string(out, "id", players[p].id);
 		return true;
 	}
 
@@ -1271,14 +1385,9 @@ static bool admin_command(char* line, JSON_Object* out) {
 		char* name = rest_of_line(&s);
 		if(p < 0)
 			return admin_fail(out, "no such player");
-		if(!valid_player_name(name))
-			return admin_fail(out, "bad player name");
-		if(account_has_name(players[p].account, name, p))
-			return admin_fail(out, "name taken");
-		lobby_log("admin: player '%s' renamed to '%s'", players[p].name, name);
-		snprintf(players[p].name, sizeof(players[p].name), "%s", name);
-		data_save();
-		account_changed(players[p].account);
+		enum lobby_player_result res = rename_player(p, name);
+		if(res != LPR_OK)
+			return admin_fail(out, player_result_text(res));
 		admin_ok(out);
 		return true;
 	}

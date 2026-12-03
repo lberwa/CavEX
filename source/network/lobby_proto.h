@@ -76,6 +76,23 @@ enum lobby_msg {
 	LMSG_NOTICE,         /* l->c: text for the user */
 	LMSG_DELETED_QUERY,  /* c->l: player ids (which were deleted?) */
 	LMSG_DELETED_RESULT, /* l->c: the deleted ones + their former account */
+	LMSG_PLAYER_CREATE,  /* c->l: account id, player id, name */
+	LMSG_PLAYER_RENAME,  /* c->l: player id, name */
+	LMSG_PLAYER_DECOUPLE,/* c->l: player id (leaves the account, not deleted) */
+	LMSG_PLAYER_DELETE,  /* c->l: player id (deleted, leaves a tombstone) */
+	LMSG_PLAYER_RESULT,  /* l->c: request type, player id, result */
+};
+
+/* answer to the LMSG_PLAYER_* requests */
+enum lobby_player_result {
+	LPR_OK = 0,
+	LPR_ID_TAKEN,       /* id in use or malformed: pick a new one */
+	LPR_DELETED,        /* this id was deleted and cannot come back */
+	LPR_NAME_TAKEN,     /* the account has a player of that name */
+	LPR_FULL,           /* the account has LOBBY_MAX_PLAYERS */
+	LPR_NOT_LINKED,     /* not an account of this console */
+	LPR_BAD_NAME,
+	LPR_NO_SUCH_PLAYER,
 };
 
 enum lobby_role {
@@ -150,6 +167,12 @@ void lobby_write_ids(struct wire_buf* b, int count,
 					 const char ids[][LOBBY_ID_LEN + 1]);
 void lobby_write_deleted(struct wire_buf* b, int count,
 						 const struct lobby_deleted* deleted);
+void lobby_write_player_create(struct wire_buf* b, const char* account,
+							   const char* id, const char* name);
+void lobby_write_player_rename(struct wire_buf* b, const char* id,
+							   const char* name);
+void lobby_write_player_result(struct wire_buf* b, uint8_t request,
+							   const char* id, uint8_t result);
 
 /* --- readers: false on malformed data --- */
 bool lobby_read_login(struct wire_reader* r, uint16_t* version,
@@ -176,5 +199,10 @@ bool lobby_read_ids(struct wire_reader* r, int* count,
 					char ids[][LOBBY_ID_LEN + 1], int max);
 bool lobby_read_deleted(struct wire_reader* r, int* count,
 						struct lobby_deleted* deleted, int max);
+bool lobby_read_player_create(struct wire_reader* r, char* account, char* id,
+							  char* name);
+bool lobby_read_player_rename(struct wire_reader* r, char* id, char* name);
+bool lobby_read_player_result(struct wire_reader* r, uint8_t* request,
+							  char* id, uint8_t* result);
 
 #endif

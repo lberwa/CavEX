@@ -283,3 +283,47 @@ bool lobby_read_deleted(struct wire_reader* r, int* count,
 	*count = n;
 	return !r->err;
 }
+
+/* name buffers are LOBBY_NAME_LEN + 1; one more byte is read so that a too
+ * long name arrives as too long instead of silently cut */
+void lobby_write_player_create(struct wire_buf* b, const char* account,
+							   const char* id, const char* name) {
+	wire_str(b, account);
+	wire_str(b, id);
+	wire_str(b, name);
+}
+
+bool lobby_read_player_create(struct wire_reader* r, char* account, char* id,
+							  char* name) {
+	wire_get_str(r, account, LOBBY_ID_LEN + 1);
+	wire_get_str(r, id, LOBBY_ID_LEN + 2);
+	wire_get_str(r, name, LOBBY_NAME_LEN + 2);
+	return !r->err;
+}
+
+void lobby_write_player_rename(struct wire_buf* b, const char* id,
+							   const char* name) {
+	wire_str(b, id);
+	wire_str(b, name);
+}
+
+bool lobby_read_player_rename(struct wire_reader* r, char* id, char* name) {
+	wire_get_str(r, id, LOBBY_ID_LEN + 1);
+	wire_get_str(r, name, LOBBY_NAME_LEN + 2);
+	return !r->err;
+}
+
+void lobby_write_player_result(struct wire_buf* b, uint8_t request,
+							   const char* id, uint8_t result) {
+	wire_u8(b, request);
+	wire_str(b, id);
+	wire_u8(b, result);
+}
+
+bool lobby_read_player_result(struct wire_reader* r, uint8_t* request,
+							  char* id, uint8_t* result) {
+	*request = wire_get_u8(r);
+	wire_get_str(r, id, LOBBY_ID_LEN + 1);
+	*result = wire_get_u8(r);
+	return !r->err;
+}
