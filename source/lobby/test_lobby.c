@@ -17,12 +17,17 @@
 	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
 */
 
-/* Lobby service test: accounts and players made through admin commands,
- * two devices link accounts by code, activate players, see each other
- * online and hosting, join through the relay (data both ways), a stranger
- * is refused, unlink, wrong secret, and a restart (persistence). */
+/* Lobby service test: accounts and players made through the admin port
+ * (JSON answers), two devices link accounts by code, activate players, see
+ * each other online and hosting (also through the admin port), join
+ * through the relay (data both ways), a stranger is refused, rename and
+ * delete of players, unlink, wrong secret, and a restart (persistence). */
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <pthread.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,9 +38,11 @@
 #include "../network/net_conn.h"
 #include "../network/net_socket.h"
 #include "../network/protocol.h"
+#include "../parson/parson.h"
 #include "lobby_server.h"
 
 #define PORT 25591
+#define ADMIN_PORT 25592
 #define DATA "test_lobby.json"
 
 static int failures = 0, checks = 0;
@@ -60,7 +67,6 @@ static uint32_t now_ms(void) {
 
 static volatile sig_atomic_t lobby_stop = 0;
 static pthread_t lobby_thread;
-static int admin_pipe[2];
 
 static void* lobby_main(void* arg) {
 	(void)arg;
@@ -68,7 +74,7 @@ static void* lobby_main(void* arg) {
 	struct lobby_config cfg = {.port = PORT,
 							   .data_file = DATA,
 							   .quiet = !getenv("LOBBY_VERBOSE"),
-							   .admin_fd = admin_pipe[0]};
+							   .admin_port = ADMIN_PORT};
 	lobby_run(&cfg, &lobby_stop);
 	return NULL;
 }
@@ -84,12 +90,53 @@ static void lobby_shutdown(void) {
 	pthread_join(lobby_thread, NULL);
 }
 
-static void admin(const char* line) {
-	char buf[128];
-	int n = snprintf(buf, sizeof(buf), "%s\n", line);
-	if(write(admin_pipe[1], buf, (size_t)n) != n)
-		printf("admin write failed\n");
-	usleep(30 * 1000);
+/* one admin command over a fresh connection, like the web site does it;
+ * the answer stays valid until the next call */
+static JSON_Value* admin_answer;
+
+static JSON_Object* admin(const char* line) {
+	json_value_free(admin_answer);
+	admin_answer = NULL;
+	char reply[16384];
+	size_t got = 0;
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(ADMIN_PORT);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	struct timeval tv = {.tv_sec = 2};
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	if(fd >= 0 && !connect(fd, (struct sockaddr*)&addr, sizeof(addr))) {
+		char buf[256];
+		int n = snprintf(buf, sizeof(buf), "%s\n", line);
+		if(send(fd, buf, (size_t)n, 0) == n) {
+			while(got + 1 < sizeof(reply) && !memchr(reply, '\n', got)) {
+				ssize_t r = recv(fd, reply + got, sizeof(reply) - 1 - got, 0);
+				if(r <= 0)
+					break;
+				got += (size_t)r;
+			}
+		}
+	}
+	if(fd >= 0)
+		close(fd);
+	reply[got] = 0;
+	admin_answer = json_parse_string(reply);
+	if(!admin_answer) {
+		printf("admin '%s': no JSON answer ('%s')\n", line, reply);
+		admin_answer = json_value_init_object();
+	}
+	return json_object(admin_answer);
+}
+
+static bool admin_ok(const char* line) {
+	return json_object_get_boolean(admin(line), "ok") == 1;
+}
+
+static const char* admin_error(const char* line) {
+	const char* e = json_object_get_string(admin(line), "error");
+	return e ? e : "";
 }
 
 /* ----------------------------------------------------------- a device */
@@ -202,7 +249,11 @@ static void dev_link(struct device* k, const char* account) {
 	dev_run(k, 100);
 	char cmd[64];
 	snprintf(cmd, sizeof(cmd), "link %s %s", k->code, account);
-	admin(cmd);
+	JSON_Object* o = admin(cmd);
+	const char* console = json_object_get_string(o, "console");
+	CHECK(json_object_get_boolean(o, "ok") == 1 && console
+			  && !strcmp(console, k->id),
+		  "link %s answered", account);
 	dev_run(k, 100);
 }
 
@@ -264,21 +315,47 @@ int main(void) {
 	const char* idC = "cccccccccccccccc";
 	const char* secC = "00112233445566778899aabbccddeeff";
 	remove(DATA);
-	if(pipe(admin_pipe)) {
-		printf("pipe failed\n");
-		return 1;
-	}
 	lobby_start();
 
 	/* the site creates accounts, players and a friendship */
-	admin("account alice");
-	admin("account bob");
-	admin("account carol");
-	admin("player alice Alice");
-	admin("player alice Alicia");
-	admin("player bob Bob");
-	admin("player carol Carl");
-	admin("friend alice bob");
+	JSON_Object* o = admin("account alice");
+	const char* acc_id = json_object_get_string(o, "id");
+	CHECK(json_object_get_boolean(o, "ok") == 1 && acc_id
+			  && strlen(acc_id) == LOBBY_ID_LEN,
+		  "account created with id");
+	CHECK(admin_ok("account bob") && admin_ok("account carol"), "accounts");
+	CHECK(!strcmp(admin_error("account ALICE"), "account exists"),
+		  "account names are unique (any case)");
+	CHECK(!strcmp(admin_error("account bad/name"), "bad account name"),
+		  "bad account name refused");
+	CHECK(admin_ok("player alice Alice") && admin_ok("player alice Alicia")
+			  && admin_ok("player bob Bob") && admin_ok("player carol Carl"),
+		  "players");
+	CHECK(!strcmp(admin_error("player alice alice"), "name taken"),
+		  "player name unique within the account (any case)");
+	{
+		/* the same name in another account is fine */
+		JSON_Object* o2 = admin("player carol Alice");
+		char other[LOBBY_ID_LEN + 1] = "";
+		const char* oid = json_object_get_string(o2, "id");
+		if(oid)
+			snprintf(other, sizeof(other), "%s", oid);
+		CHECK(other[0], "same name in another account");
+		char del[64];
+		snprintf(del, sizeof(del), "delete %s", other);
+		CHECK(admin_ok(del), "and gone again");
+	}
+	CHECK(!strcmp(admin_error("player nobody X"), "no such account"),
+		  "player of an unknown account refused");
+	CHECK(!strcmp(admin_error("player carol 12345678901234567"),
+				  "bad player name"),
+		  "too long player name refused");
+	CHECK(admin_ok("friend alice bob"), "friendship");
+	CHECK(!strcmp(admin_error("frobnicate"), "unknown command"),
+		  "unknown command");
+	o = admin("accounts");
+	CHECK(json_array_get_count(json_object_get_array(o, "accounts")) == 3,
+		  "three accounts listed");
 
 	struct device A, B, C;
 	CHECK(dev_open(&A, idA, secA) && dev_open(&B, idB, secB)
@@ -340,6 +417,42 @@ int main(void) {
 	CHECK(fb && fb->hosting && !strcmp(fb->world, "Bob World")
 			  && fb->game_version == PROTO_VERSION,
 		  "Alice sees Bob hosting");
+
+	/* the web site's view of the same */
+	o = admin("friends alice");
+	JSON_Array* fl = json_object_get_array(o, "friends");
+	JSON_Object* fbob = json_array_get_object(fl, 0);
+	JSON_Object* pbob
+		= json_array_get_object(json_object_get_array(fbob, "players"), 0);
+	CHECK(json_array_get_count(fl) == 1
+			  && !strcmp(json_object_get_string(fbob, "account"), "bob")
+			  && pbob && json_object_get_boolean(pbob, "online") == 1
+			  && json_object_get_string(pbob, "hosting")
+			  && !strcmp(json_object_get_string(pbob, "hosting"), "Bob World"),
+		  "admin: alice's friends = bob, Bob hosting");
+	o = admin("players alice");
+	JSON_Array* pl = json_object_get_array(o, "players");
+	CHECK(json_array_get_count(pl) == 2
+			  && json_object_get_boolean(json_array_get_object(pl, 0), "online")
+				  == 1
+			  && json_object_get_boolean(json_array_get_object(pl, 1), "online")
+				  == 0
+			  && json_object_get_value(json_array_get_object(pl, 1), "hosting")
+			  && json_value_get_type(json_object_get_value(
+					 json_array_get_object(pl, 1), "hosting"))
+				  == JSONNull,
+		  "admin: Alice online, Alicia offline");
+	o = admin("consoles alice");
+	JSON_Object* con
+		= json_array_get_object(json_object_get_array(o, "consoles"), 0);
+	CHECK(con && !strcmp(json_object_get_string(con, "id"), idA)
+			  && json_object_get_boolean(con, "online") == 1
+			  && json_array_get_count(json_object_get_array(con, "playing")) == 1,
+		  "admin: alice's console online with one player");
+	CHECK(con && json_object_get_number(con, "last_seen") > 1700000000,
+		  "admin: console has a last_seen time");
+	CHECK(!strcmp(admin_error("friends nobody"), "no such account"),
+		  "admin: unknown account");
 
 	/* a stranger may not join */
 	dev_join(&C, carl->id, bob->id);
@@ -406,6 +519,41 @@ int main(void) {
 	fb = friend_named(&A, "Bob");
 	CHECK(fb && !fb->online && !fb->hosting, "Bob offline");
 
+	/* rename and delete reach the console at once */
+	char cmd[96];
+	snprintf(cmd, sizeof(cmd), "rename %s Carlos the 2nd", carl->id);
+	CHECK(admin_ok(cmd), "rename");
+	dev_run(&C, 150);
+	CHECK(C.accounts.count == 1
+			  && !strcmp(C.accounts.entries[0].players[0].name,
+						 "Carlos the 2nd"),
+		  "console sees the new name");
+	CHECK(admin_ok("player carol Second"), "second player for carol");
+	snprintf(cmd, sizeof(cmd), "rename %s SECOND", carl->id);
+	CHECK(!strcmp(admin_error(cmd), "name taken"),
+		  "rename to a name of the account refused");
+	snprintf(cmd, sizeof(cmd), "rename %s carlos THE 2nd", carl->id);
+	CHECK(admin_ok(cmd), "rename to its own name in other case");
+	snprintf(cmd, sizeof(cmd), "delete %s", carl->id);
+	CHECK(admin_ok(cmd), "delete");
+	dev_run(&C, 150);
+	CHECK(C.accounts.entries[0].player_count == 1
+			  && !strcmp(C.accounts.entries[0].players[0].name, "Second"),
+		  "console lost the deleted player");
+	CHECK(!strcmp(admin_error(cmd), "no such player"), "deleted twice");
+	for(int i = 0; i < 7; i++) {
+		char filler[48];
+		snprintf(filler, sizeof(filler), "player carol Filler%d", i);
+		admin(filler);
+	}
+	CHECK(!strcmp(admin_error("player carol Ninth"), "too many players"),
+		  "at most %d players", LOBBY_MAX_PLAYERS);
+	snprintf(cmd, sizeof(cmd), "unlink carol %s", idC);
+	CHECK(admin_ok(cmd), "admin unlink");
+	dev_run(&C, 150);
+	CHECK(C.accounts.count == 0, "console sees the unlink");
+	CHECK(!strcmp(admin_error(cmd), "console not linked"), "unlinked twice");
+
 	/* unlink: the account and its friends are gone from this device */
 	size_t uf = net_conn_begin(&A.c, (enum proto_msg)LMSG_UNLINK);
 	lobby_write_id(&A.c.out, A.accounts.entries[0].id);
@@ -431,6 +579,7 @@ int main(void) {
 
 	lobby_shutdown();
 	remove(DATA);
+	json_value_free(admin_answer);
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

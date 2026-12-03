@@ -18,7 +18,7 @@
 */
 
 /* cavex_lobby: friends / presence / relay service for CavEX.
- *   cavex_lobby [-p port] [-d data.json] */
+ *   cavex_lobby [-p port] [-a admin port] [-d data.json] */
 
 #include <signal.h>
 #include <stdio.h>
@@ -39,6 +39,8 @@ static void usage(const char* program) {
 	printf("CavEX lobby service (friends, presence, relay)\n\n");
 	printf("Usage: %s [options]\n", program);
 	printf("  -p, --port <port>   TCP port (default %d)\n", LOBBY_DEFAULT_PORT);
+	printf("  -a, --admin <port>  admin port on 127.0.0.1 for the web site\n");
+	printf("                      (default %d, 0 = off)\n", LOBBY_ADMIN_PORT);
 	printf("  -d, --data <file>   data file (default lobby.json)\n");
 	printf("  -h, --help          show this help\n");
 }
@@ -48,7 +50,7 @@ int main(int argc, char** argv) {
 		.port = LOBBY_DEFAULT_PORT,
 		.data_file = "lobby.json",
 		.quiet = false,
-		.admin_fd = -1, /* the web site's API comes later */
+		.admin_port = LOBBY_ADMIN_PORT,
 	};
 
 	for(int i = 1; i < argc; i++) {
@@ -63,6 +65,13 @@ int main(int argc, char** argv) {
 				return 2;
 			}
 			cfg.port = (uint16_t)p;
+		} else if((!strcmp(a, "-a") || !strcmp(a, "--admin")) && i + 1 < argc) {
+			int p = atoi(argv[++i]);
+			if(p < 0 || p > 65535 || (p == 0 && strcmp(argv[i], "0"))) {
+				fprintf(stderr, "invalid admin port '%s'\n", argv[i]);
+				return 2;
+			}
+			cfg.admin_port = (uint16_t)p;
 		} else if((!strcmp(a, "-d") || !strcmp(a, "--data")) && i + 1 < argc) {
 			cfg.data_file = argv[++i];
 		} else {

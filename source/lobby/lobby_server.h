@@ -23,21 +23,23 @@
 /* The lobby service: devices, accounts with players, account friendships,
  * device linking by code, presence, host announcements and the relay
  * between a host and its friends. Single threaded (poll), data persisted
- * as JSON. Accounts, players and friendships are made through admin
- * commands (the web site's API later). */
+ * as JSON. Accounts, players and friendships are made through the admin
+ * port (127.0.0.1 only), which the web site uses. */
 
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 
+#define LOBBY_ADMIN_PORT 25581
+
 struct lobby_config {
 	uint16_t port;
 	const char* data_file; /* devices, accounts, players, friendships */
 	bool quiet;            /* no log output (tests) */
-	int admin_fd;          /* line commands (see lobby_server.c), -1 = none */
+	uint16_t admin_port;   /* JSON line commands on 127.0.0.1, 0 = none */
 };
 
-/* runs until *stop becomes non-zero; returns 0, or 1 if the port cannot be
+/* runs until *stop becomes non-zero; returns 0, or 1 if a port cannot be
  * opened */
 int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop);
 

@@ -17,13 +17,16 @@
 	along with CavEX.  If not, see <http://www.gnu.org/licenses/>.
 */
 
+#include <arpa/inet.h>
 #include <ctype.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -47,6 +50,7 @@ struct device {
 	char secret_hash[65];
 	int accounts[LOBBY_MAX_ACCOUNTS];
 	int account_count;
+	int64_t last_seen; /* unix time of the last login or logout, 0 = never */
 };
 
 struct account {
@@ -287,6 +291,8 @@ static void data_save(void) {
 			json_array_append_string(json_array(lv),
 									 accounts[devices[i].accounts[k]].id);
 		json_object_set_value(json_object(e), "accounts", lv);
+		json_object_set_number(json_object(e), "last_seen",
+							   (double)devices[i].last_seen);
 		json_array_append_value(json_array(dv), e);
 	}
 	json_object_set_value(o, "devices", dv);
@@ -365,6 +371,7 @@ static void data_load(void) {
 		memset(d, 0, sizeof(*d));
 		snprintf(d->id, sizeof(d->id), "%s", id);
 		snprintf(d->secret_hash, sizeof(d->secret_hash), "%s", secret);
+		d->last_seen = (int64_t)json_object_get_number(e, "last_seen");
 		JSON_Array* la = json_object_get_array(e, "accounts");
 		for(size_t k = 0; la && k < json_array_get_count(la)
 			&& d->account_count < LOBBY_MAX_ACCOUNTS;
@@ -613,6 +620,8 @@ static void handle_login(struct lconn* lc, struct wire_reader* r) {
 	lc->kind = CONN_CONTROL;
 	lc->device = dev;
 	lc->active_count = 0;
+	devices[dev].last_seen = (int64_t)time(NULL);
+	data_save();
 	lobby_log("%s: device %s logged in", lc->addr, id);
 	size_t f = net_conn_begin(&lc->c, (enum proto_msg)LMSG_LOGIN_OK);
 	net_conn_end(&lc->c, f);
@@ -651,25 +660,34 @@ static void deactivate_account(struct lconn* lc, int acc) {
 		lc->hosting = false;
 }
 
-static void handle_unlink(struct lconn* lc, struct wire_reader* r) {
-	char id[LOBBY_ID_LEN + 1];
-	if(!lobby_read_id(r, id))
-		return;
-	int acc = find_account_id(id);
-	struct device* d = devices + lc->device;
-	if(acc < 0 || !device_has_account(d, acc))
-		return;
+/* remove the link between a device and an account (from the device itself
+ * or from the web site) */
+static void device_unlink(int dev, int acc) {
+	struct device* d = devices + dev;
 	int keep = 0;
 	for(int i = 0; i < d->account_count; i++)
 		if(d->accounts[i] != acc)
 			d->accounts[keep++] = d->accounts[i];
 	d->account_count = keep;
 	data_save();
-	deactivate_account(lc, acc);
-	push_accounts(lc);
-	push_friends(lc);
+	struct lconn* lc = control_of_device(dev);
+	if(lc) {
+		deactivate_account(lc, acc);
+		push_accounts(lc);
+		push_friends(lc);
+	}
 	notify_account(acc);
 	lobby_log("device %s: unlinked account '%s'", d->id, accounts[acc].name);
+}
+
+static void handle_unlink(struct lconn* lc, struct wire_reader* r) {
+	char id[LOBBY_ID_LEN + 1];
+	if(!lobby_read_id(r, id))
+		return;
+	int acc = find_account_id(id);
+	if(acc < 0 || !device_has_account(devices + lc->device, acc))
+		return;
+	device_unlink(lc->device, acc);
 }
 
 static void handle_activate(struct lconn* lc, struct wire_reader* r) {
@@ -871,91 +889,293 @@ static void forward(struct lconn* lc) {
 
 /* ------------------------------------------------------- admin commands */
 
-/* One command per line, from the site's API (later) and the tests:
- *   account <name>                   create an account
- *   player <account> <name>          add a player to an account
- *   friend <account> <account>       befriend two accounts
+/* The admin port listens on 127.0.0.1 only: just programs on the lobby's
+ * own machine (the web site) reach it. The site checks who is logged in and
+ * asks only for that person's account. One command per line, each answered
+ * with one line of JSON: {"ok":true,...} or {"ok":false,"error":"..."}.
+ * Accounts are named by their name (no spaces), players by their id.
+ *   account <name>                 create an account -> "id"
+ *   player <account> <name>        add a player (the name may have spaces;
+ *                                  unique within the account, any case)
+ *   rename <player id> <name>
+ *   delete <player id>
+ *   friend <account> <account>     befriend two accounts
  *   unfriend <account> <account>
- *   link <code> <account>            confirm a code shown on a device
- * Account names contain no spaces. */
-static void admin_command(char* line) {
-	char* argv[4];
-	int argc = 0;
-	for(char* t = strtok(line, " \t\r\n"); t && argc < 4;
-		t = strtok(NULL, " \t\r\n"))
-		argv[argc++] = t;
-	if(argc == 0)
-		return;
+ *   link <code> <account>          confirm a code shown on a console
+ *   unlink <account> <console id>
+ *   players <account>              the account's players, with presence
+ *   friends <account>              befriended accounts and their players
+ *   consoles <account>             linked consoles (online, last_seen as
+ *                                  unix time, who plays there)
+ *   accounts                       all account names */
 
-	if(!strcmp(argv[0], "account") && argc == 2) {
-		if(find_account_name(argv[1]) >= 0) {
-			lobby_log("admin: account '%s' exists", argv[1]);
-			return;
+#define ADMIN_MAX_CLIENTS 8
+#define ADMIN_LINE_MAX 512
+#define ADMIN_IDLE_MS 30000u
+
+static bool admin_fail(JSON_Object* out, const char* error) {
+	json_object_set_boolean(out, "ok", 0);
+	json_object_set_string(out, "error", error);
+	return false;
+}
+
+static void admin_ok(JSON_Object* out) {
+	json_object_set_boolean(out, "ok", 1);
+}
+
+static bool valid_account_name(const char* s) {
+	size_t n = strlen(s);
+	if(n == 0 || n > LOBBY_ACCOUNT_NAME_LEN)
+		return false;
+	for(; *s; s++)
+		if(!isalnum((unsigned char)*s) && *s != '_' && *s != '-' && *s != '.')
+			return false;
+	return true;
+}
+
+/* printable ASCII only: the game's font has nothing else */
+static bool valid_player_name(const char* s) {
+	size_t n = strlen(s);
+	if(n == 0 || n > LOBBY_NAME_LEN)
+		return false;
+	for(; *s; s++)
+		if((unsigned char)*s < 0x20 || (unsigned char)*s > 0x7E)
+			return false;
+	return true;
+}
+
+static int account_player_count(int acc) {
+	int n = 0;
+	for(int i = 0; i < player_count; i++)
+		if(players[i].account == acc)
+			n++;
+	return n;
+}
+
+/* player names are unique within an account (any case), so "name
+ * (account)" names one player everywhere; except = a player to ignore (the
+ * one being renamed), -1 = none */
+static bool account_has_name(int acc, const char* name, int except) {
+	for(int i = 0; i < player_count; i++)
+		if(i != except && players[i].account == acc
+		   && !strcasecmp(players[i].name, name))
+			return true;
+	return false;
+}
+
+static JSON_Value* player_json(int p) {
+	struct lobby_player lp;
+	fill_player(&lp, p);
+	JSON_Value* v = json_value_init_object();
+	JSON_Object* o = json_object(v);
+	json_object_set_string(o, "id", lp.id);
+	json_object_set_string(o, "name", lp.name);
+	json_object_set_boolean(o, "online", lp.online);
+	if(lp.hosting) {
+		json_object_set_string(o, "hosting", lp.world);
+		json_object_set_number(o, "players", lp.players);
+	} else {
+		json_object_set_null(o, "hosting");
+	}
+	return v;
+}
+
+static JSON_Value* account_players_json(int acc) {
+	JSON_Value* v = json_value_init_array();
+	for(int p = 0; p < player_count; p++)
+		if(players[p].account == acc)
+			json_array_append_value(json_array(v), player_json(p));
+	return v;
+}
+
+/* the account's players changed: its consoles get the new list, friends
+ * the new presence */
+static void account_changed(int acc) {
+	for(int i = 0; i < conn_count; i++)
+		if(conns[i]->kind == CONN_CONTROL && !conns[i]->dead
+		   && device_has_account(devices + conns[i]->device, acc))
+			push_accounts(conns[i]);
+	notify_account(acc);
+}
+
+/* players are kept in order, so the indices above p move down by one */
+static void remove_player(int p) {
+	int acc = players[p].account;
+	for(int i = 0; i < conn_count; i++) {
+		struct lconn* lc = conns[i];
+		if(lc->kind != CONN_CONTROL)
+			continue;
+		int keep = 0;
+		for(int k = 0; k < lc->active_count; k++) {
+			int a = lc->active[k];
+			if(a != p)
+				lc->active[keep++] = a > p ? a - 1 : a;
 		}
+		lc->active_count = keep;
+		if(lc->host_player == p)
+			lc->hosting = false;
+		else if(lc->host_player > p)
+			lc->host_player--;
+	}
+	memmove(players + p, players + p + 1,
+			sizeof(*players) * (size_t)(player_count - p - 1));
+	player_count--;
+	data_save();
+	account_changed(acc);
+}
+
+static char* next_token(char** s) {
+	while(**s == ' ' || **s == '\t')
+		(*s)++;
+	if(!**s)
+		return NULL;
+	char* start = *s;
+	while(**s && **s != ' ' && **s != '\t')
+		(*s)++;
+	if(**s)
+		*(*s)++ = 0;
+	return start;
+}
+
+/* the rest of the line, trimmed */
+static char* rest_of_line(char** s) {
+	while(**s == ' ' || **s == '\t')
+		(*s)++;
+	char* start = *s;
+	size_t n = strlen(start);
+	while(n > 0 && (start[n - 1] == ' ' || start[n - 1] == '\t'))
+		start[--n] = 0;
+	*s += n;
+	return start;
+}
+
+static bool admin_command(char* line, JSON_Object* out) {
+	char* s = line;
+	char* cmd = next_token(&s);
+	if(!cmd)
+		return admin_fail(out, "empty command");
+
+	if(!strcmp(cmd, "account")) {
+		char* name = next_token(&s);
+		if(!name || !valid_account_name(name))
+			return admin_fail(out, "bad account name");
+		if(find_account_name(name) >= 0)
+			return admin_fail(out, "account exists");
 		if(!grow((void**)&accounts, &account_count, &account_cap,
 				 sizeof(*accounts)))
-			return;
+			return admin_fail(out, "out of memory");
 		struct account* a = accounts + account_count++;
 		random_id(a->id);
-		snprintf(a->name, sizeof(a->name), "%s", argv[1]);
+		snprintf(a->name, sizeof(a->name), "%s", name);
 		data_save();
 		lobby_log("admin: account '%s' created (%s)", a->name, a->id);
-	} else if(!strcmp(argv[0], "player") && argc == 3) {
-		int acc = find_account_name(argv[1]);
-		if(acc < 0 || !grow((void**)&players, &player_count, &player_cap,
-							sizeof(*players))) {
-			lobby_log("admin: no account '%s'", argv[1]);
-			return;
-		}
+		admin_ok(out);
+		json_object_set_string(out, "id", a->id);
+		return true;
+	}
+
+	if(!strcmp(cmd, "player")) {
+		char* an = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		char* name = rest_of_line(&s);
+		if(acc < 0)
+			return admin_fail(out, "no such account");
+		if(!valid_player_name(name))
+			return admin_fail(out, "bad player name");
+		if(account_player_count(acc) >= LOBBY_MAX_PLAYERS)
+			return admin_fail(out, "too many players");
+		if(account_has_name(acc, name, -1))
+			return admin_fail(out, "name taken");
+		if(!grow((void**)&players, &player_count, &player_cap,
+				 sizeof(*players)))
+			return admin_fail(out, "out of memory");
 		struct player* p = players + player_count++;
 		random_id(p->id);
-		snprintf(p->name, sizeof(p->name), "%s", argv[2]);
+		snprintf(p->name, sizeof(p->name), "%s", name);
 		p->account = acc;
 		data_save();
-		for(int i = 0; i < conn_count; i++)
-			if(conns[i]->kind == CONN_CONTROL
-			   && device_has_account(devices + conns[i]->device, acc))
-				push_accounts(conns[i]);
-		notify_account(acc);
+		account_changed(acc);
 		lobby_log("admin: player '%s' added to '%s'", p->name,
 				  accounts[acc].name);
-	} else if((!strcmp(argv[0], "friend") || !strcmp(argv[0], "unfriend"))
-			  && argc == 3) {
-		int a = find_account_name(argv[1]), b = find_account_name(argv[2]);
-		if(a < 0 || b < 0 || a == b) {
-			lobby_log("admin: bad accounts");
-			return;
-		}
+		admin_ok(out);
+		json_object_set_string(out, "id", p->id);
+		return true;
+	}
+
+	if(!strcmp(cmd, "rename")) {
+		char* pid = next_token(&s);
+		int p = pid ? find_player(pid) : -1;
+		char* name = rest_of_line(&s);
+		if(p < 0)
+			return admin_fail(out, "no such player");
+		if(!valid_player_name(name))
+			return admin_fail(out, "bad player name");
+		if(account_has_name(players[p].account, name, p))
+			return admin_fail(out, "name taken");
+		lobby_log("admin: player '%s' renamed to '%s'", players[p].name, name);
+		snprintf(players[p].name, sizeof(players[p].name), "%s", name);
+		data_save();
+		account_changed(players[p].account);
+		admin_ok(out);
+		return true;
+	}
+
+	if(!strcmp(cmd, "delete")) {
+		char* pid = next_token(&s);
+		int p = pid ? find_player(pid) : -1;
+		if(p < 0)
+			return admin_fail(out, "no such player");
+		lobby_log("admin: player '%s' deleted", players[p].name);
+		remove_player(p);
+		admin_ok(out);
+		return true;
+	}
+
+	if(!strcmp(cmd, "friend") || !strcmp(cmd, "unfriend")) {
+		char* na = next_token(&s);
+		char* nb = next_token(&s);
+		int a = na ? find_account_name(na) : -1;
+		int b = nb ? find_account_name(nb) : -1;
+		if(a < 0 || b < 0)
+			return admin_fail(out, "no such account");
+		if(a == b)
+			return admin_fail(out, "same account");
 		int fr = find_friendship(a, b);
-		if(argv[0][0] == 'f' && fr < 0
-		   && grow((void**)&friendships, &friendship_count, &friendship_cap,
-				   sizeof(*friendships)))
+		if(cmd[0] == 'f' && fr < 0) {
+			if(!grow((void**)&friendships, &friendship_count, &friendship_cap,
+					 sizeof(*friendships)))
+				return admin_fail(out, "out of memory");
 			friendships[friendship_count++] = (struct pair) {a, b};
-		else if(argv[0][0] == 'u' && fr >= 0)
+		} else if(cmd[0] == 'u' && fr >= 0) {
 			friendships[fr] = friendships[--friendship_count];
+		}
 		data_save();
 		notify_account(a);
 		notify_account(b);
-		lobby_log("admin: %s '%s' '%s'", argv[0], accounts[a].name,
+		lobby_log("admin: %s '%s' '%s'", cmd, accounts[a].name,
 				  accounts[b].name);
-	} else if(!strcmp(argv[0], "link") && argc == 3) {
+		admin_ok(out);
+		return true;
+	}
+
+	if(!strcmp(cmd, "link")) {
+		char* code = next_token(&s);
+		char* an = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		if(acc < 0)
+			return admin_fail(out, "no such account");
 		expire_codes(now_ms());
-		int ci = find_code(argv[1]);
-		int acc = find_account_name(argv[2]);
-		if(ci < 0 || acc < 0) {
-			lobby_log("admin: unknown code or account");
-			return;
-		}
+		int ci = code ? find_code(code) : -1;
+		if(ci < 0)
+			return admin_fail(out, "unknown code");
 		struct device* d = devices + codes[ci].device;
-		codes[ci] = codes[--code_count];
 		if(!device_has_account(d, acc)) {
-			if(d->account_count >= LOBBY_MAX_ACCOUNTS) {
-				lobby_log("admin: device %s has too many accounts", d->id);
-				return;
-			}
+			if(d->account_count >= LOBBY_MAX_ACCOUNTS)
+				return admin_fail(out, "too many accounts on this console");
 			d->accounts[d->account_count++] = acc;
 			data_save();
 		}
+		codes[ci] = codes[--code_count];
 		struct lconn* lc = control_of_device((int)(d - devices));
 		if(lc) {
 			push_accounts(lc);
@@ -964,34 +1184,247 @@ static void admin_command(char* line) {
 			send_text(lc, LMSG_NOTICE, msg);
 		}
 		lobby_log("admin: device %s linked to '%s'", d->id, accounts[acc].name);
-	} else {
-		lobby_log("admin: unknown command '%s'", argv[0]);
+		admin_ok(out);
+		json_object_set_string(out, "console", d->id);
+		return true;
+	}
+
+	if(!strcmp(cmd, "unlink")) {
+		char* an = next_token(&s);
+		char* did = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		int dev = did ? find_device(did) : -1;
+		if(acc < 0)
+			return admin_fail(out, "no such account");
+		if(dev < 0 || !device_has_account(devices + dev, acc))
+			return admin_fail(out, "console not linked");
+		device_unlink(dev, acc);
+		admin_ok(out);
+		return true;
+	}
+
+	if(!strcmp(cmd, "players")) {
+		char* an = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		if(acc < 0)
+			return admin_fail(out, "no such account");
+		admin_ok(out);
+		json_object_set_string(out, "account", accounts[acc].name);
+		json_object_set_value(out, "players", account_players_json(acc));
+		return true;
+	}
+
+	if(!strcmp(cmd, "friends")) {
+		char* an = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		if(acc < 0)
+			return admin_fail(out, "no such account");
+		JSON_Value* list = json_value_init_array();
+		for(int b = 0; b < account_count; b++) {
+			if(b == acc || !accounts_friends(acc, b))
+				continue;
+			JSON_Value* e = json_value_init_object();
+			json_object_set_string(json_object(e), "account", accounts[b].name);
+			json_object_set_value(json_object(e), "players",
+								  account_players_json(b));
+			json_array_append_value(json_array(list), e);
+		}
+		admin_ok(out);
+		json_object_set_string(out, "account", accounts[acc].name);
+		json_object_set_value(out, "friends", list);
+		return true;
+	}
+
+	if(!strcmp(cmd, "consoles")) {
+		char* an = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		if(acc < 0)
+			return admin_fail(out, "no such account");
+		JSON_Value* list = json_value_init_array();
+		for(int d = 0; d < device_count; d++) {
+			if(!device_has_account(devices + d, acc))
+				continue;
+			struct lconn* lc = control_of_device(d);
+			JSON_Value* e = json_value_init_object();
+			json_object_set_string(json_object(e), "id", devices[d].id);
+			json_object_set_boolean(json_object(e), "online", lc != NULL);
+			/* unix time; while online the login time */
+			json_object_set_number(json_object(e), "last_seen",
+								   (double)devices[d].last_seen);
+			/* who of this account plays there right now */
+			JSON_Value* act = json_value_init_array();
+			for(int k = 0; lc && k < lc->active_count; k++)
+				if(players[lc->active[k]].account == acc)
+					json_array_append_string(json_array(act),
+											 players[lc->active[k]].name);
+			json_object_set_value(json_object(e), "playing", act);
+			json_array_append_value(json_array(list), e);
+		}
+		admin_ok(out);
+		json_object_set_string(out, "account", accounts[acc].name);
+		json_object_set_value(out, "consoles", list);
+		return true;
+	}
+
+	if(!strcmp(cmd, "accounts")) {
+		JSON_Value* list = json_value_init_array();
+		for(int a = 0; a < account_count; a++)
+			json_array_append_string(json_array(list), accounts[a].name);
+		admin_ok(out);
+		json_object_set_value(out, "accounts", list);
+		return true;
+	}
+
+	return admin_fail(out, "unknown command");
+}
+
+/* ------------------------------------------------------------ admin port */
+
+struct admin_client {
+	int fd;
+	char in[ADMIN_LINE_MAX];
+	size_t in_len;
+	bool overlong; /* skipping the rest of a too long line */
+	char* out;
+	size_t out_len, out_pos;
+	uint32_t last_ms;
+	bool peer_closed;
+};
+
+static int admin_lfd = -1;
+static struct admin_client admins[ADMIN_MAX_CLIENTS];
+static int admin_count;
+
+/* TCP server socket on the loopback interface only */
+static int admin_listen(uint16_t port) {
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	if(fd < 0)
+		return -1;
+	int one = 1;
+	setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+	struct sockaddr_in addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(port);
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int flags = fcntl(fd, F_GETFL, 0);
+	if(bind(fd, (struct sockaddr*)&addr, sizeof(addr)) < 0 || listen(fd, 8) < 0
+	   || flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static void admin_reply(struct admin_client* ac, JSON_Value* v) {
+	char* text = json_serialize_to_string(v);
+	if(!text)
+		return;
+	size_t n = strlen(text);
+	char* grown = realloc(ac->out, ac->out_len + n + 1);
+	if(grown) {
+		ac->out = grown;
+		memcpy(ac->out + ac->out_len, text, n);
+		ac->out[ac->out_len + n] = '\n';
+		ac->out_len += n + 1;
+	}
+	json_free_serialized_string(text);
+}
+
+static void admin_line(struct admin_client* ac, char* line) {
+	size_t n = strlen(line);
+	if(n > 0 && line[n - 1] == '\r')
+		line[n - 1] = 0;
+	JSON_Value* v = json_value_init_object();
+	admin_command(line, json_object(v));
+	admin_reply(ac, v);
+	json_value_free(v);
+}
+
+static void admin_read(struct admin_client* ac) {
+	char buf[ADMIN_LINE_MAX];
+	int n;
+	while((n = nsock_recv(ac->fd, buf, sizeof(buf))) > 0) {
+		for(int i = 0; i < n; i++) {
+			char ch = buf[i];
+			if(ch == '\n') {
+				if(ac->overlong) {
+					JSON_Value* v = json_value_init_object();
+					admin_fail(json_object(v), "line too long");
+					admin_reply(ac, v);
+					json_value_free(v);
+				} else {
+					ac->in[ac->in_len] = 0;
+					admin_line(ac, ac->in);
+				}
+				ac->in_len = 0;
+				ac->overlong = false;
+			} else if(ac->in_len + 1 < sizeof(ac->in)) {
+				ac->in[ac->in_len++] = ch;
+			} else {
+				ac->overlong = true;
+			}
+		}
+	}
+	if(n == NSOCK_CLOSED)
+		ac->peer_closed = true;
+}
+
+static void admin_drop(int i) {
+	nsock_close(admins[i].fd);
+	free(admins[i].out);
+	admins[i] = admins[--admin_count];
+}
+
+static void admin_update(uint32_t now) {
+	if(admin_lfd < 0)
+		return;
+	int fd;
+	while((fd = accept(admin_lfd, NULL, NULL)) >= 0) {
+		int flags = fcntl(fd, F_GETFL, 0);
+		if(admin_count >= ADMIN_MAX_CLIENTS || flags < 0
+		   || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+			close(fd);
+			continue;
+		}
+		struct admin_client* ac = admins + admin_count++;
+		memset(ac, 0, sizeof(*ac));
+		ac->fd = fd;
+		ac->last_ms = now;
+	}
+
+	for(int i = 0; i < admin_count; i++) {
+		struct admin_client* ac = admins + i;
+		size_t before = ac->out_len;
+		if(!ac->peer_closed)
+			admin_read(ac);
+		if(ac->out_len != before)
+			ac->last_ms = now;
+		bool failed = false;
+		while(ac->out_pos < ac->out_len) {
+			int sent = nsock_send(ac->fd, ac->out + ac->out_pos,
+								  ac->out_len - ac->out_pos);
+			if(sent == NSOCK_CLOSED)
+				failed = true;
+			if(sent <= 0)
+				break;
+			ac->out_pos += (size_t)sent;
+		}
+		if(ac->out_pos == ac->out_len)
+			ac->out_pos = ac->out_len = 0;
+		/* answered everything the client asked before it hung up */
+		bool done = ac->peer_closed && ac->out_len == 0;
+		if(failed || done || now - ac->last_ms > ADMIN_IDLE_MS)
+			admin_drop(i--);
 	}
 }
 
-static void admin_poll(char* buf, size_t* len, size_t cap) {
-	if(config->admin_fd < 0)
-		return;
-	/* never let an idle command source stall the loop */
-	int flags = fcntl(config->admin_fd, F_GETFL, 0);
-	if(flags >= 0 && !(flags & O_NONBLOCK))
-		fcntl(config->admin_fd, F_SETFL, flags | O_NONBLOCK);
-	ssize_t n = read(config->admin_fd, buf + *len, cap - 1 - *len);
-	if(n <= 0)
-		return;
-	*len += (size_t)n;
-	buf[*len] = 0;
-	char* start = buf;
-	char* nl;
-	while((nl = strchr(start, '\n'))) {
-		*nl = 0;
-		admin_command(start);
-		start = nl + 1;
-	}
-	*len = strlen(start);
-	memmove(buf, start, *len + 1);
-	if(*len >= cap - 1)
-		*len = 0; /* overlong line: drop it */
+static void admin_close_all(void) {
+	while(admin_count > 0)
+		admin_drop(admin_count - 1);
+	if(admin_lfd >= 0)
+		close(admin_lfd);
+	admin_lfd = -1;
 }
 
 /* ------------------------------------------------------------------ loop */
@@ -1000,6 +1433,8 @@ static void drop_conn(int index) {
 	struct lconn* lc = conns[index];
 	if(lc->kind == CONN_CONTROL) {
 		lc->kind = CONN_NEW; /* no longer counts as online */
+		devices[lc->device].last_seen = (int64_t)time(NULL);
+		data_save();
 		lobby_log("device %s offline", devices[lc->device].id);
 		notify_conn_players(lc);
 	}
@@ -1040,8 +1475,18 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	int* fds = NULL;
 	bool* ww = NULL;
 	int fds_cap = 0;
-	char admin_buf[1024];
-	size_t admin_len = 0;
+	admin_count = 0;
+	admin_lfd = -1;
+	if(cfg->admin_port) {
+		admin_lfd = admin_listen(cfg->admin_port);
+		if(admin_lfd < 0) {
+			fprintf(stderr, "lobby: cannot open admin port %u\n",
+					cfg->admin_port);
+			nsock_close(lfd);
+			return 1;
+		}
+		lobby_log("admin port %u on 127.0.0.1", cfg->admin_port);
+	}
 
 	while(!*stop) {
 		uint32_t now = now_ms();
@@ -1064,7 +1509,7 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 			conns[conn_count++] = lc;
 		}
 
-		admin_poll(admin_buf, &admin_len, sizeof(admin_buf));
+		admin_update(now);
 
 		for(int i = 0; i < conn_count; i++) {
 			struct lconn* lc = conns[i];
@@ -1106,7 +1551,7 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 			}
 		}
 
-		int n = conn_count + 2;
+		int n = conn_count + admin_count + 2;
 		if(n > fds_cap) {
 			int* nf = realloc(fds, sizeof(*nf) * (size_t)n);
 			bool* nw = realloc(ww, sizeof(*nw) * (size_t)n);
@@ -1121,9 +1566,13 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 			int k = 0;
 			fds[k] = lfd;
 			ww[k++] = false;
-			if(cfg->admin_fd >= 0) {
-				fds[k] = cfg->admin_fd;
+			if(admin_lfd >= 0) {
+				fds[k] = admin_lfd;
 				ww[k++] = false;
+			}
+			for(int i = 0; i < admin_count; i++) {
+				fds[k] = admins[i].fd;
+				ww[k++] = admins[i].out_len > 0;
 			}
 			for(int i = 0; i < conn_count; i++) {
 				fds[k] = conns[i]->c.fd;
@@ -1135,6 +1584,7 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 
 	while(conn_count > 0)
 		drop_conn(conn_count - 1);
+	admin_close_all();
 	free(fds);
 	free(ww);
 	nsock_close(lfd);
