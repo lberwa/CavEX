@@ -77,6 +77,7 @@
 #include "network/server_local.h"
 #include "network/net_client.h"
 #include "network/lobby_client.h"
+#include "network/players.h"
 #include "dedicated.h"
 #include "particle.h"
 #include "platform/gfx.h"
@@ -548,6 +549,14 @@ static void usb_wait_for_storage(int argc, char** argv) {
 /////////////////////////////////////////////////
 // MAIN()
 /////////////////////////////////////////////////
+/* write the user config as it is (players and the lobby keep their lists
+ * in it) */
+static void save_user_config(void) {
+	if(gstate.config_user.root && gstate.config_user.filename[0])
+		json_serialize_to_file_pretty(gstate.config_user.root,
+									  gstate.config_user.filename);
+}
+
 int main(int argc, char **argv) 
 {
 #ifdef PLATFORM_PC
@@ -677,6 +686,10 @@ int main(int argc, char **argv)
 #endif
 
 	settings_init();
+	/* the players of this console: local ones from the config, account
+	 * players as the lobby sent them last */
+	players_init(json_object(gstate.config_user.root), save_user_config,
+				 lobby_client_accounts());
 
 #ifdef PLATFORM_PC
 	/* dedicated server: no window, graphics, sound or input */

@@ -28,7 +28,9 @@
  *
  * The device logs in with its console id; accounts are linked with a code
  * entered on the web site. The account players picked for the local slots
- * (settings.profile_id) are announced as online; guests stay offline.
+ * (settings.profile_id) are announced as online; local players stay
+ * offline (LAN only). Every new account list from the lobby is handed to
+ * players_accounts_changed().
  *
  * Server: settings.lobby_server ("host[:port]", empty = offline), or the
  * environment variable CAVEX_LOBBY, which overrides it (tests). */
@@ -83,6 +85,24 @@ void lobby_client_unlink(const char* account_id);
 bool lobby_client_join(const char* host_player_id);
 int lobby_client_join_poll(uint32_t* session, char* text, size_t size);
 void lobby_client_join_cancel(void);
+/* account player actions (false when offline). The lobby's answer arrives
+ * through lobby_client_player_poll(); a decoupled player becomes a local one
+ * of this console by itself. */
+bool lobby_client_player_create(const char* account_id, const char* id,
+								const char* name);
+bool lobby_client_player_rename(const char* id, const char* name);
+bool lobby_client_player_decouple(const char* id);
+bool lobby_client_player_delete(const char* id);
+/* 1 = an answer (request: LMSG_PLAYER_*, result: enum lobby_player_result),
+ * 0 = none waiting */
+int lobby_client_player_poll(uint8_t* request, char id[LOBBY_ID_LEN + 1],
+							 uint8_t* result);
+/* which of these players were deleted? Start, then poll:
+ * 1 = answered (out/count), 0 = waiting, -1 = offline or failed */
+bool lobby_client_deleted_query(int count,
+								const char ids[][LOBBY_ID_LEN + 1]);
+int lobby_client_deleted_poll(int* count, struct lobby_deleted* out, int max);
+
 /* lobby address in use (for net_client_start_relay) */
 void lobby_client_endpoint(char* host, size_t size, uint16_t* port);
 

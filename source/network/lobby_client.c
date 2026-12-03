@@ -30,6 +30,7 @@
 #include "net_conn.h"
 #include "net_host.h"
 #include "net_socket.h"
+#include "players.h"
 #include "protocol.h"
 
 #define LOBBYC_QUEUE 64
@@ -47,6 +48,11 @@ enum lobby_cmd_type {
 	CMD_HOST_START, /* arg = host player, world, players */
 	CMD_HOST_STOP,
 	CMD_JOIN,       /* ids/count = players of the slots, arg2 = host player */
+	CMD_PLAYER_CREATE,   /* account, arg = player id, name */
+	CMD_PLAYER_RENAME,   /* arg = player id, name */
+	CMD_PLAYER_DECOUPLE, /* arg = player id */
+	CMD_PLAYER_DELETE,   /* arg = player id */
+	CMD_DELETED_QUERY,   /* query/query_count */
 };
 
 struct lobby_cmd {
@@ -56,6 +62,10 @@ struct lobby_cmd {
 	uint16_t players;
 	int count;
 	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
+	char account[LOBBY_ID_LEN + 1];
+	char name[LOBBY_NAME_LEN + 1];
+	int query_count;
+	char query[LOBBY_MAX_QUERY][LOBBY_ID_LEN + 1];
 };
 
 /* network thread -> main thread */
@@ -68,6 +78,8 @@ enum lobby_event_type {
 	EV_NOTICE,
 	EV_JOIN_SESSION, /* session, text = host name */
 	EV_JOIN_FAIL,    /* text = reason */
+	EV_PLAYER_RESULT, /* request, result, id */
+	EV_DELETED,       /* deleted/deleted_count */
 };
 
 struct lobby_event {
@@ -77,9 +89,12 @@ struct lobby_event {
 	uint16_t seconds;
 	char id[LOBBY_ID_LEN + 1];
 	char text[96];
+	uint8_t request, result;         /* EV_PLAYER_RESULT */
 	/* big payloads, allocated only for the events that carry them */
 	struct lobby_list* list;         /* EV_FRIENDS */
 	struct lobby_accounts* accounts; /* EV_ACCOUNTS */
+	struct lobby_deleted* deleted;   /* EV_DELETED, LOBBY_MAX_QUERY */
+	int deleted_count;
 };
 
 static struct thread net_thread;
@@ -124,6 +139,17 @@ static char sent_active[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1];
 static bool host_announced = false;
 static char host_announced_player[LOBBY_ID_LEN + 1];
 static char host_announced_world[48];
+/* answers to account player actions, oldest first */
+#define PLAYER_RESULTS 8
+static struct {
+	uint8_t request, result;
+	char id[LOBBY_ID_LEN + 1];
+} player_results[PLAYER_RESULTS];
+static int player_result_count;
+/* tombstone query: 0 = none, 1 = waiting, 2 = answered, -1 = failed */
+static int deleted_state;
+static struct lobby_deleted deleted_found[LOBBY_MAX_QUERY];
+static int deleted_found_count;
 static uint16_t host_announced_players;
 /* join: 0 nothing / waiting, 1 session ready, -1 failed */
 static int join_result = 0;
@@ -146,6 +172,7 @@ static void event_free(struct lobby_event* e) {
 		return;
 	free(e->list);
 	free(e->accounts);
+	free(e->deleted);
 	free(e);
 }
 
@@ -158,8 +185,11 @@ static struct lobby_event* new_event(enum lobby_event_type type) {
 		e->list = malloc(sizeof(*e->list));
 	if(type == EV_ACCOUNTS)
 		e->accounts = malloc(sizeof(*e->accounts));
+	if(type == EV_DELETED)
+		e->deleted = malloc(sizeof(*e->deleted) * LOBBY_MAX_QUERY);
 	if((type == EV_FRIENDS && !e->list)
-	   || (type == EV_ACCOUNTS && !e->accounts)) {
+	   || (type == EV_ACCOUNTS && !e->accounts)
+	   || (type == EV_DELETED && !e->deleted)) {
 		event_free(e);
 		return NULL;
 	}
@@ -210,6 +240,27 @@ static void send_cmd_frame(struct net_conn* c, const struct lobby_cmd* cmd) {
 			lobby_write_join(&c->out, cmd->count,
 							 (const char(*)[LOBBY_ID_LEN + 1])cmd->ids,
 							 cmd->arg2);
+			break;
+		case CMD_PLAYER_CREATE:
+			f = net_conn_begin(c, (enum proto_msg)LMSG_PLAYER_CREATE);
+			lobby_write_player_create(&c->out, cmd->account, cmd->arg,
+									  cmd->name);
+			break;
+		case CMD_PLAYER_RENAME:
+			f = net_conn_begin(c, (enum proto_msg)LMSG_PLAYER_RENAME);
+			lobby_write_player_rename(&c->out, cmd->arg, cmd->name);
+			break;
+		case CMD_PLAYER_DECOUPLE:
+		case CMD_PLAYER_DELETE:
+			f = net_conn_begin(c, (enum proto_msg)(cmd->type == CMD_PLAYER_DELETE
+														? LMSG_PLAYER_DELETE
+														: LMSG_PLAYER_DECOUPLE));
+			lobby_write_id(&c->out, cmd->arg);
+			break;
+		case CMD_DELETED_QUERY:
+			f = net_conn_begin(c, (enum proto_msg)LMSG_DELETED_QUERY);
+			lobby_write_ids(&c->out, cmd->query_count,
+							(const char(*)[LOBBY_ID_LEN + 1])cmd->query);
 			break;
 		default: return;
 	}
@@ -299,6 +350,22 @@ static bool handle_frames(struct net_conn* c, bool* online, char* reason,
 				char text[96];
 				if(lobby_read_text(&r, text, sizeof(text)))
 					post_text(EV_JOIN_FAIL, text, false);
+			} break;
+			case LMSG_PLAYER_RESULT: {
+				struct lobby_event* e = new_event(EV_PLAYER_RESULT);
+				if(e && lobby_read_player_result(&r, &e->request, e->id,
+												 &e->result))
+					post(e);
+				else
+					event_free(e);
+			} break;
+			case LMSG_DELETED_RESULT: {
+				struct lobby_event* e = new_event(EV_DELETED);
+				if(e && lobby_read_deleted(&r, &e->deleted_count, e->deleted,
+										   LOBBY_MAX_QUERY))
+					post(e);
+				else
+					event_free(e);
 			} break;
 			case LMSG_RELAY_OPEN: {
 				uint32_t session;
@@ -453,11 +520,16 @@ static void drain_cmds(void) {
 		free(p);
 }
 
-static void queue(struct lobby_cmd* c) {
+/* hand a command to the network thread; false (and freed) when offline */
+static bool queue(struct lobby_cmd* c) {
 	if(!c)
-		return;
-	if(state != LOBBYC_ONLINE || !queues_ready || !tchannel_send(&cmd_q, c, false))
+		return false;
+	if(state != LOBBYC_ONLINE || !queues_ready
+	   || !tchannel_send(&cmd_q, c, false)) {
 		free(c);
+		return false;
+	}
+	return true;
 }
 
 static struct lobby_cmd* new_cmd(enum lobby_cmd_type type) {
@@ -552,12 +624,38 @@ static void handle_event(struct lobby_event* e) {
 			reset_sent();
 			link_code[0] = 0;
 			join_finish(-1, e->text, 0);
+			if(deleted_state == 1)
+				deleted_state = -1;
 			break;
 		case EV_ACCOUNTS:
 			accounts = *e->accounts;
 			accounts_loaded = true;
 			accounts_store();
+			players_accounts_changed(&accounts);
 			version++;
+			break;
+		case EV_PLAYER_RESULT:
+			/* this console decoupled the player: it stays here as a local
+			 * one (the answer comes before the new account list) */
+			if(e->request == LMSG_PLAYER_DECOUPLE && e->result == LPR_OK)
+				players_make_local(e->id);
+			if(player_result_count == PLAYER_RESULTS) {
+				memmove(player_results, player_results + 1,
+						sizeof(player_results[0]) * (PLAYER_RESULTS - 1));
+				player_result_count--;
+			}
+			player_results[player_result_count].request = e->request;
+			player_results[player_result_count].result = e->result;
+			snprintf(player_results[player_result_count].id, LOBBY_ID_LEN + 1,
+					 "%s", e->id);
+			player_result_count++;
+			version++;
+			break;
+		case EV_DELETED:
+			deleted_found_count = e->deleted_count;
+			memcpy(deleted_found, e->deleted,
+				   sizeof(deleted_found[0]) * (size_t)e->deleted_count);
+			deleted_state = 2;
 			break;
 		case EV_FRIENDS: {
 			int slot = -1;
@@ -589,16 +687,18 @@ static void handle_event(struct lobby_event* e) {
 	}
 }
 
-/* account players of the local slots, as linked on this device */
+/* account players of the local slots: only they are online (local players
+ * play in the LAN only) */
 static int local_players(char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1]) {
 	int n = 0;
 	int slots = splitscreen_player_count();
 	if(slots > LOBBY_MAX_ACTIVE)
 		slots = LOBBY_MAX_ACTIVE;
 	for(int s = 0; s < slots; s++) {
-		const char* pid = identity_local_profile(s);
-		if(!pid)
+		const struct player_entry* pe = players_find(identity_local_profile(s));
+		if(!pe || pe->kind != PLAYER_ACCOUNT)
 			continue;
+		const char* pid = pe->id;
 		bool dup = false;
 		for(int k = 0; k < n; k++)
 			if(!strcmp(ids[k], pid))
@@ -868,4 +968,72 @@ void lobby_tag_of(const char* id, char out[5]) {
 	for(; i < 4 && id && id[i]; i++)
 		out[i] = (char)toupper((unsigned char)id[i]);
 	out[i] = 0;
+}
+
+/* -------------------------------------------- account player actions */
+
+static bool player_cmd(enum lobby_cmd_type type, const char* account,
+					   const char* id, const char* name) {
+	struct lobby_cmd* c = new_cmd(type);
+	if(!c)
+		return false;
+	snprintf(c->account, sizeof(c->account), "%s", account ? account : "");
+	snprintf(c->arg, sizeof(c->arg), "%s", id);
+	snprintf(c->name, sizeof(c->name), "%s", name ? name : "");
+	return queue(c);
+}
+
+bool lobby_client_player_create(const char* account_id, const char* id,
+								const char* name) {
+	return player_cmd(CMD_PLAYER_CREATE, account_id, id, name);
+}
+
+bool lobby_client_player_rename(const char* id, const char* name) {
+	return player_cmd(CMD_PLAYER_RENAME, NULL, id, name);
+}
+
+bool lobby_client_player_decouple(const char* id) {
+	return player_cmd(CMD_PLAYER_DECOUPLE, NULL, id, NULL);
+}
+
+bool lobby_client_player_delete(const char* id) {
+	return player_cmd(CMD_PLAYER_DELETE, NULL, id, NULL);
+}
+
+int lobby_client_player_poll(uint8_t* request, char id[LOBBY_ID_LEN + 1],
+							 uint8_t* result) {
+	if(player_result_count == 0)
+		return 0;
+	*request = player_results[0].request;
+	*result = player_results[0].result;
+	snprintf(id, LOBBY_ID_LEN + 1, "%s", player_results[0].id);
+	memmove(player_results, player_results + 1,
+			sizeof(player_results[0]) * (size_t)(player_result_count - 1));
+	player_result_count--;
+	return 1;
+}
+
+bool lobby_client_deleted_query(int count,
+								const char ids[][LOBBY_ID_LEN + 1]) {
+	deleted_found_count = 0;
+	struct lobby_cmd* c = new_cmd(CMD_DELETED_QUERY);
+	if(!c) {
+		deleted_state = -1;
+		return false;
+	}
+	c->query_count = count < LOBBY_MAX_QUERY ? count : LOBBY_MAX_QUERY;
+	memcpy(c->query, ids, sizeof(c->query[0]) * (size_t)c->query_count);
+	deleted_state = queue(c) ? 1 : -1;
+	return deleted_state == 1;
+}
+
+int lobby_client_deleted_poll(int* count, struct lobby_deleted* out, int max) {
+	if(deleted_state == 1)
+		return 0;
+	if(deleted_state != 2)
+		return -1;
+	int n = deleted_found_count < max ? deleted_found_count : max;
+	memcpy(out, deleted_found, sizeof(out[0]) * (size_t)n);
+	*count = n;
+	return 1;
 }

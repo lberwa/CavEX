@@ -1267,6 +1267,13 @@ static const char* player_result_text(enum lobby_player_result r) {
 	return "error";
 }
 
+static void send_player_result(struct lconn* lc, uint8_t request,
+							   const char* id, enum lobby_player_result res) {
+	size_t f = net_conn_begin(&lc->c, (enum proto_msg)LMSG_PLAYER_RESULT);
+	lobby_write_player_result(&lc->c.out, request, id, (uint8_t)res);
+	net_conn_end(&lc->c, f);
+}
+
 /* LMSG_PLAYER_*: a console manages the players of its accounts */
 static void handle_player_request(struct lconn* lc, uint8_t type,
 								  struct wire_reader* r) {
@@ -1306,19 +1313,20 @@ static void handle_player_request(struct lconn* lc, uint8_t type,
 			res = LPR_OK;
 		} else {
 			/* decouple: the player lives on as a local player of this
-			 * console only, so no tombstone */
+			 * console only, so no tombstone. The answer goes out before the
+			 * new account list: the console takes the player over while it
+			 * still knows its name. */
 			int acc = players[p].account;
 			lobby_log("device %s: player '%s' decoupled", d->id,
 					  players[p].name);
+			send_player_result(lc, type, id, LPR_OK);
 			drop_player(p);
 			data_save();
 			account_changed(acc);
-			res = LPR_OK;
+			return;
 		}
 	}
-	size_t f = net_conn_begin(&lc->c, (enum proto_msg)LMSG_PLAYER_RESULT);
-	lobby_write_player_result(&lc->c.out, type, id, (uint8_t)res);
-	net_conn_end(&lc->c, f);
+	send_player_result(lc, type, id, res);
 }
 
 static char* next_token(char** s) {

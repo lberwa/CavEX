@@ -154,6 +154,9 @@ struct device {
 	char join_fail[96];
 	uint32_t session;
 	bool got_session, got_relay_open, login_ok, login_fail;
+	/* order of arrival: frame counter when the last result / account list
+	 * came in */
+	int frames, result_frame, accounts_frame;
 	/* last PLAYER_RESULT */
 	uint8_t result_req, result;
 	char result_id[LOBBY_ID_LEN + 1];
@@ -187,6 +190,11 @@ static void dev_run(struct device* k, uint32_t ms) {
 		uint8_t type;
 		struct wire_reader r;
 		while(net_conn_peek(&k->c, &type, &r) == 1) {
+			k->frames++;
+			if(type == LMSG_PLAYER_RESULT)
+				k->result_frame = k->frames;
+			if(type == LMSG_ACCOUNTS)
+				k->accounts_frame = k->frames;
 			switch(type) {
 				case LMSG_LOGIN_OK: k->login_ok = true; break;
 				case LMSG_LOGIN_FAIL: k->login_fail = true; break;
@@ -564,6 +572,9 @@ int main(void) {
 		/* decouple: gone from the account, but not deleted */
 		dev_player_id_cmd(&A, LMSG_PLAYER_DECOUPLE, new_id);
 		CHECK(result_is(&A, LMSG_PLAYER_DECOUPLE, LPR_OK), "decouple");
+		CHECK(A.result_frame < A.accounts_frame,
+			  "the result comes before the new account list (%d, %d)",
+			  A.result_frame, A.accounts_frame);
 		dev_run(&H, 150);
 		CHECK(!profile_named(&H, "New Guy"),
 			  "the other console lost the decoupled player");
