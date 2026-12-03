@@ -77,8 +77,9 @@ struct lobby_event {
 	uint16_t seconds;
 	char id[LOBBY_ID_LEN + 1];
 	char text[96];
-	struct lobby_list list;
-	struct lobby_accounts accounts;
+	/* big payloads, allocated only for the events that carry them */
+	struct lobby_list* list;         /* EV_FRIENDS */
+	struct lobby_accounts* accounts; /* EV_ACCOUNTS */
 };
 
 static struct thread net_thread;
@@ -140,17 +141,35 @@ static uint32_t now_ms(void) {
 
 /* ---------------------------------------------------- network thread */
 
+static void event_free(struct lobby_event* e) {
+	if(!e)
+		return;
+	free(e->list);
+	free(e->accounts);
+	free(e);
+}
+
 static struct lobby_event* new_event(enum lobby_event_type type) {
 	struct lobby_event* e = calloc(1, sizeof(*e));
-	if(e)
-		e->type = type;
+	if(!e)
+		return NULL;
+	e->type = type;
+	if(type == EV_FRIENDS)
+		e->list = malloc(sizeof(*e->list));
+	if(type == EV_ACCOUNTS)
+		e->accounts = malloc(sizeof(*e->accounts));
+	if((type == EV_FRIENDS && !e->list)
+	   || (type == EV_ACCOUNTS && !e->accounts)) {
+		event_free(e);
+		return NULL;
+	}
 	return e;
 }
 
 static void post(struct lobby_event* e) {
 	/* never block the network thread on a slow game */
 	if(e && !tchannel_send(&ev_q, e, false))
-		free(e);
+		event_free(e);
 }
 
 static void post_text(enum lobby_event_type type, const char* text,
@@ -241,17 +260,17 @@ static bool handle_frames(struct net_conn* c, bool* online, char* reason,
 				return false;
 			case LMSG_ACCOUNTS: {
 				struct lobby_event* e = new_event(EV_ACCOUNTS);
-				if(e && lobby_read_accounts(&r, &e->accounts))
+				if(e && lobby_read_accounts(&r, e->accounts))
 					post(e);
 				else
-					free(e);
+					event_free(e);
 			} break;
 			case LMSG_FRIENDS: {
 				struct lobby_event* e = new_event(EV_FRIENDS);
-				if(e && lobby_read_friends(&r, e->id, &e->list))
+				if(e && lobby_read_friends(&r, e->id, e->list))
 					post(e);
 				else
-					free(e);
+					event_free(e);
 			} break;
 			case LMSG_LINK_CODE: {
 				struct lobby_event* e = new_event(EV_LINK_CODE);
@@ -259,7 +278,7 @@ static bool handle_frames(struct net_conn* c, bool* online, char* reason,
 											 &e->seconds))
 					post(e);
 				else
-					free(e);
+					event_free(e);
 			} break;
 			case LMSG_NOTICE: {
 				char text[96];
@@ -272,7 +291,7 @@ static bool handle_frames(struct net_conn* c, bool* online, char* reason,
 										   sizeof(e->text)))
 					post(e);
 				else
-					free(e);
+					event_free(e);
 			} break;
 			case LMSG_JOIN_FAIL: {
 				char text[96];
@@ -533,7 +552,7 @@ static void handle_event(struct lobby_event* e) {
 			join_finish(-1, e->text, 0);
 			break;
 		case EV_ACCOUNTS:
-			accounts = e->accounts;
+			accounts = *e->accounts;
 			accounts_loaded = true;
 			accounts_store();
 			version++;
@@ -549,7 +568,7 @@ static void handle_event(struct lobby_event* e) {
 			if(slot >= 0) {
 				snprintf(friends_of[slot].player,
 						 sizeof(friends_of[slot].player), "%s", e->id);
-				friends_of[slot].list = e->list;
+				friends_of[slot].list = *e->list;
 				version++;
 			}
 		} break;
@@ -643,7 +662,7 @@ void lobby_client_update(void) {
 		void* p;
 		for(int k = 0; k < 16 && tchannel_receive(&ev_q, &p, false); k++) {
 			handle_event(p);
-			free(p);
+			event_free(p);
 		}
 	}
 	if(link_code[0] && (int32_t)(now - link_code_until_ms) > 0)

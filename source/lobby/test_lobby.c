@@ -357,7 +357,7 @@ int main(void) {
 	CHECK(json_array_get_count(json_object_get_array(o, "accounts")) == 3,
 		  "three accounts listed");
 
-	struct device A, B, C;
+	static struct device A, B, C;
 	CHECK(dev_open(&A, idA, secA) && dev_open(&B, idB, secB)
 			  && dev_open(&C, idC, secC),
 		  "connect");
@@ -541,13 +541,22 @@ int main(void) {
 			  && !strcmp(C.accounts.entries[0].players[0].name, "Second"),
 		  "console lost the deleted player");
 	CHECK(!strcmp(admin_error(cmd), "no such player"), "deleted twice");
-	for(int i = 0; i < 7; i++) {
+	/* fill carol up: "Second" plus 63 more makes 64 */
+	for(int i = 1; i < 64; i++) {
 		char filler[48];
 		snprintf(filler, sizeof(filler), "player carol Filler%d", i);
 		admin(filler);
 	}
-	CHECK(!strcmp(admin_error("player carol Ninth"), "too many players"),
-		  "at most %d players", LOBBY_MAX_PLAYERS);
+	o = admin("players carol");
+	CHECK(json_array_get_count(json_object_get_array(o, "players")) == 64,
+		  "an account holds 64 players");
+	CHECK(!strcmp(admin_error("player carol One-too-many"),
+				  "too many players"),
+		  "but not 65");
+	dev_run(&C, 150);
+	CHECK(C.accounts.count == 1 && C.accounts.entries[0].player_count == 64,
+		  "console gets all 64 players (%d)",
+		  C.accounts.count ? C.accounts.entries[0].player_count : -1);
 	snprintf(cmd, sizeof(cmd), "unlink carol %s", idC);
 	CHECK(admin_ok(cmd), "admin unlink");
 	dev_run(&C, 150);
@@ -575,6 +584,48 @@ int main(void) {
 	dev_run(&B, 150);
 	CHECK(friend_named(&B, "Alice") && friend_named(&B, "Alicia"),
 		  "friendship persisted over restart (%d)", B.friends.count);
+
+	/* a big friends list: 5 befriended accounts with 64 players each are
+	 * more than one list holds; hosting and online friends come first */
+	for(int a = 0; a < 5; a++) {
+		char line[64];
+		snprintf(line, sizeof(line), "account big%d", a);
+		admin(line);
+		snprintf(line, sizeof(line), "friend bob big%d", a);
+		admin(line);
+		for(int p = 0; p < 64; p++) {
+			snprintf(line, sizeof(line), "player big%d B%d_%d", a, a, p);
+			admin(line);
+		}
+	}
+	static struct device F;
+	dev_open(&F, "ffffffffffffffff", "0123456789abcdef0123456789abcdef");
+	dev_run(&F, 150);
+	dev_link(&F, "big4");
+	const struct lobby_profile* last = profile_named(&F, "B4_63");
+	CHECK(last != NULL, "big4 linked");
+	if(last) {
+		char f_id[1][LOBBY_ID_LEN + 1];
+		snprintf(f_id[0], sizeof(f_id[0]), "%s", last->id);
+		dev_activate(&F, 1, (const char(*)[LOBBY_ID_LEN + 1])f_id);
+		f = net_conn_begin(&F.c, (enum proto_msg)LMSG_HOST_START);
+		lobby_write_host_start(&F.c.out, last->id, "Big World", 1,
+							   PROTO_VERSION);
+		net_conn_end(&F.c, f);
+		dev_run(&F, 100);
+	}
+	dev_run(&B, 300);
+	bool online_first = true;
+	for(int i = 1; i < B.friends.count; i++)
+		if(B.friends.entries[i].online && !B.friends.entries[i - 1].online)
+			online_first = false;
+	CHECK(B.friends.count == 256, "friends list holds 256 (%d)",
+		  B.friends.count);
+	CHECK(B.friends.count > 0 && B.friends.entries[0].hosting
+			  && !strcmp(B.friends.entries[0].name, "B4_63"),
+		  "the hosting friend comes first");
+	CHECK(online_first, "online friends before offline ones");
+	net_conn_close(&F.c);
 	net_conn_close(&B.c);
 
 	lobby_shutdown();

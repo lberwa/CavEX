@@ -462,16 +462,31 @@ static void fill_player(struct lobby_player* out, int p) {
 	}
 }
 
+/* hosting friends first, then online, then offline: when a list is too
+ * long for LOBBY_MAX_LIST, offline friends are the ones left out */
+static int friend_rank(const struct lobby_player* p) {
+	return p->hosting ? 0 : p->online ? 1 : 2;
+}
+
 /* friends of every active player of this connection */
 static void push_friends(struct lconn* lc) {
 	static struct lobby_list list;
 	for(int a = 0; a < lc->active_count; a++) {
 		int me = lc->active[a];
+		/* one pass per rank keeps the order stable within a rank */
 		list.count = 0;
-		for(int p = 0; p < player_count && list.count < LOBBY_MAX_LIST; p++)
-			if(p != me && accounts_friends(players[me].account,
-										   players[p].account))
-				fill_player(&list.entries[list.count++], p);
+		for(int rank = 0; rank < 3; rank++) {
+			for(int p = 0; p < player_count && list.count < LOBBY_MAX_LIST;
+				p++) {
+				if(p == me
+				   || !accounts_friends(players[me].account, players[p].account))
+					continue;
+				struct lobby_player* e = &list.entries[list.count];
+				fill_player(e, p);
+				if(friend_rank(e) == rank)
+					list.count++;
+			}
+		}
 		size_t f = net_conn_begin(&lc->c, (enum proto_msg)LMSG_FRIENDS);
 		lobby_write_friends(&lc->c.out, players[me].id, &list);
 		net_conn_end(&lc->c, f);
