@@ -43,6 +43,7 @@ enum {
 	VERSION,
 	DEBUG_SET,
 	ACCOUNTS,
+	PLAYERS,
 };
 
 static int8_t menu;
@@ -88,6 +89,10 @@ static void do_set(int s) {
 
 		case ACCOUNTS:
 		screen_set(&screen_accounts);
+		break;
+
+		case PLAYERS:
+		screen_manage_players_open(&screen_msettings);
 		break;
 	}
 }
@@ -142,6 +147,8 @@ static void screen_msettings_render2D(struct screen* s, int width, int height) {
 			gutil_button(width/2 + 50, height/2 - 25, 300, 50,
 						 "Online accounts", &set, ACCOUNTS, 1, 1);
 
+			gutil_button(width/2 - 350, height/2 + 50, 300, 50, "Players",
+						 &set, PLAYERS, 0, 2);
 			/* Back last, bottom right */
 			gutil_button(width/2 + 50,  height/2 + 50, 300, 50, "Back", &set, QUIT, 1, 2);
         }

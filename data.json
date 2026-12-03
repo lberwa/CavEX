@@ -1032,6 +1032,10 @@
       "source/game/gui/screen_new_player.c"
     ],
     [
+      "source/game/gui/screen_manage_players.c",
+      "source/game/gui/screen_manage_players.c"
+    ],
+    [
       "source/qrcodegen/qrcodegen.c",
       "source/qrcodegen/qrcodegen.c"
     ],

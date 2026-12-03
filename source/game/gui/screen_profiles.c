@@ -47,6 +47,7 @@
 #define ARG_NEW (-2)
 #define ARG_PREV (-3)
 #define ARG_NEXT (-4)
+#define ARG_MANAGE (-5)
 #define ARG_PICK 0 /* + index into the shown players */
 
 static int slot;        /* the slot that picks now */
@@ -145,6 +146,9 @@ static void screen_profiles_update(struct screen* s, float dt) {
 	} else if(r == ARG_NEW) {
 		returning = true;
 		screen_new_player_open(&screen_profiles, new_player_done);
+	} else if(r == ARG_MANAGE) {
+		returning = true;
+		screen_manage_players_open(&screen_profiles);
 	} else if(r == ARG_PREV && page > 0) {
 		page--;
 	} else if(r == ARG_NEXT && page + 1 < pages) {
@@ -192,9 +196,12 @@ static void screen_profiles_render2D(struct screen* s, int width, int height) {
 
 	int by = top + PR_ROWS * pitch + 6;
 	int pages = (shown_count + PR_PER_PAGE - 1) / PR_PER_PAGE;
-	gutil_button(x0, by, 210, tile_h, "+ New player", pr_select, ARG_NEW, 0,
+	gutil_button(x0, by, 140, tile_h, "+ New player", pr_select, ARG_NEW, 0,
 				 PR_ROWS);
-	gutil_button(x0 + 230, by, 210, tile_h, "Back", pr_select, ARG_BACK, 1, PR_ROWS);
+	gutil_button(x0 + 150, by, 140, tile_h, "Manage players", pr_select,
+				 ARG_MANAGE, 1, PR_ROWS);
+	gutil_button(x0 + 300, by, 140, tile_h, "Back", pr_select, ARG_BACK, 2,
+				 PR_ROWS);
 	if(pages > 1) {
 		snprintf(page_label, sizeof(page_label), "%d/%d", page + 1, pages);
 		gutil_button(x0, by + tile_h + 8, 60, tile_h, "<", pr_select, ARG_PREV,

@@ -48,6 +48,9 @@ extern struct screen screen_accounts;
 extern struct screen screen_profiles;
 extern struct screen screen_assign_players;
 extern struct screen screen_new_player;
+extern struct screen screen_manage_players;
+/* the players screen; Back returns to `back` */
+void screen_manage_players_open(struct screen* back);
 /* make a new player (keyboard, then account or local); afterwards back to
  * `back` and done(id), done(NULL) if cancelled */
 void screen_new_player_open(struct screen* back, void (*done)(const char* id));

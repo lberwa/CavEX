@@ -212,6 +212,7 @@ set(CAVEX_SOURCES
 				source/game/gui/screen_profiles.c
 				source/game/gui/screen_assign_players.c
 				source/game/gui/screen_new_player.c
+				source/game/gui/screen_manage_players.c
 				source/game/gui/screen_new_world.c
 				source/game/gui/screen_inventory.c
 				source/game/gui/screen_iron_chest.c
