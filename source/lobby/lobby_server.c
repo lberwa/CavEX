@@ -68,6 +68,12 @@ struct pair {
 	int a, b; /* account indices: friendship a <-> b */
 };
 
+/* a deleted player: consoles ask for these to clean up their worlds */
+struct tombstone {
+	char id[LOBBY_ID_LEN + 1];
+	char account[LOBBY_ID_LEN + 1]; /* id of the account it belonged to */
+};
+
 struct link_code {
 	char code[LOBBY_CODE_LEN + 1];
 	int device;
@@ -119,6 +125,8 @@ static struct player* players;
 static int player_count, player_cap;
 static struct pair* friendships;
 static int friendship_count, friendship_cap;
+static struct tombstone* tombstones;
+static int tombstone_count, tombstone_cap;
 static struct link_code* codes;
 static int code_count, code_cap;
 static struct lconn** conns;
@@ -234,6 +242,13 @@ static int find_friendship(int a, int b) {
 	return -1;
 }
 
+static struct tombstone* find_tombstone(const char* id) {
+	for(int i = 0; i < tombstone_count; i++)
+		if(!strcmp(tombstones[i].id, id))
+			return tombstones + i;
+	return NULL;
+}
+
 /* players of the same account count as friends too (a family) */
 static bool accounts_friends(int a, int b) {
 	return a == b || find_friendship(a, b) >= 0;
@@ -296,6 +311,16 @@ static void data_save(void) {
 		json_array_append_value(json_array(dv), e);
 	}
 	json_object_set_value(o, "devices", dv);
+
+	JSON_Value* tv = json_value_init_array();
+	for(int i = 0; i < tombstone_count; i++) {
+		JSON_Value* e = json_value_init_object();
+		json_object_set_string(json_object(e), "id", tombstones[i].id);
+		json_object_set_string(json_object(e), "account",
+							   tombstones[i].account);
+		json_array_append_value(json_array(tv), e);
+	}
+	json_object_set_value(o, "deleted", tv);
 
 	/* write a temporary file and rename it: a crash never leaves a half
 	 * written data file */
@@ -382,9 +407,25 @@ static void data_load(void) {
 				d->accounts[d->account_count++] = acc;
 		}
 	}
+
+	arr = json_object_get_array(o, "deleted");
+	for(size_t i = 0; arr && i < json_array_get_count(arr); i++) {
+		JSON_Object* e = json_array_get_object(arr, i);
+		const char* id = e ? json_object_get_string(e, "id") : NULL;
+		const char* acc = e ? json_object_get_string(e, "account") : NULL;
+		if(!id || !acc || !valid_hex(id, LOBBY_ID_LEN)
+		   || !grow((void**)&tombstones, &tombstone_count, &tombstone_cap,
+					sizeof(*tombstones)))
+			continue;
+		struct tombstone* t = tombstones + tombstone_count++;
+		snprintf(t->id, sizeof(t->id), "%s", id);
+		snprintf(t->account, sizeof(t->account), "%s", acc);
+	}
 	json_value_free(root);
-	lobby_log("loaded %d accounts, %d players, %d friendships, %d devices",
-			  account_count, player_count, friendship_count, device_count);
+	lobby_log("loaded %d accounts, %d players, %d friendships, %d devices, "
+			  "%d deleted players",
+			  account_count, player_count, friendship_count, device_count,
+			  tombstone_count);
 }
 
 /* ------------------------------------------------------------- messaging */
@@ -810,6 +851,26 @@ static void handle_join(struct lconn* lc, struct wire_reader* r) {
 			  players[host].name);
 }
 
+/* which of these players were deleted? (a console cleaning up a world) */
+static void handle_deleted_query(struct lconn* lc, struct wire_reader* r) {
+	char ids[LOBBY_MAX_QUERY][LOBBY_ID_LEN + 1];
+	struct lobby_deleted found[LOBBY_MAX_QUERY];
+	int count, n = 0;
+	if(!lobby_read_ids(r, &count, ids, LOBBY_MAX_QUERY))
+		return;
+	for(int i = 0; i < count; i++) {
+		const struct tombstone* t = find_tombstone(ids[i]);
+		if(!t)
+			continue;
+		snprintf(found[n].id, sizeof(found[n].id), "%s", t->id);
+		snprintf(found[n].account, sizeof(found[n].account), "%s", t->account);
+		n++;
+	}
+	size_t f = net_conn_begin(&lc->c, (enum proto_msg)LMSG_DELETED_RESULT);
+	lobby_write_deleted(&lc->c.out, n, found);
+	net_conn_end(&lc->c, f);
+}
+
 static void handle_attach(struct lconn* lc, struct wire_reader* r) {
 	uint32_t sid;
 	enum lobby_role role;
@@ -883,6 +944,7 @@ static bool handle_frames(struct lconn* lc) {
 					}
 					break;
 				case LMSG_JOIN: handle_join(lc, &r); break;
+				case LMSG_DELETED_QUERY: handle_deleted_query(lc, &r); break;
 				default: break;
 			}
 		}
@@ -913,7 +975,9 @@ static void forward(struct lconn* lc) {
  *   player <account> <name>        add a player (the name may have spaces;
  *                                  unique within the account, any case)
  *   rename <player id> <name>
- *   delete <player id>
+ *   delete <player id>             (leaves a tombstone, see DELETED_QUERY)
+ *   delete-account <account>       account, its players (no tombstones),
+ *                                  friendships and console links
  *   friend <account> <account>     befriend two accounts
  *   unfriend <account> <account>
  *   link <code> <account>          confirm a code shown on a console
@@ -1013,9 +1077,9 @@ static void account_changed(int acc) {
 	notify_account(acc);
 }
 
-/* players are kept in order, so the indices above p move down by one */
-static void remove_player(int p) {
-	int acc = players[p].account;
+/* players are kept in order, so the indices above p move down by one;
+ * no saving, no notifications (callers do that once) */
+static void drop_player(int p) {
 	for(int i = 0; i < conn_count; i++) {
 		struct lconn* lc = conns[i];
 		if(lc->kind != CONN_CONTROL)
@@ -1035,8 +1099,92 @@ static void remove_player(int p) {
 	memmove(players + p, players + p + 1,
 			sizeof(*players) * (size_t)(player_count - p - 1));
 	player_count--;
+}
+
+/* delete a player for good: consoles learn about it through the tombstone
+ * and turn its items into a chest in their worlds */
+static void delete_player(int p) {
+	int acc = players[p].account;
+	if(!find_tombstone(players[p].id)
+	   && grow((void**)&tombstones, &tombstone_count, &tombstone_cap,
+			   sizeof(*tombstones))) {
+		struct tombstone* t = tombstones + tombstone_count++;
+		snprintf(t->id, sizeof(t->id), "%s", players[p].id);
+		snprintf(t->account, sizeof(t->account), "%s", accounts[acc].id);
+	}
+	drop_player(p);
 	data_save();
 	account_changed(acc);
+}
+
+/* remove an account with everything that hangs on it: its players (no
+ * tombstones - they live on as local players on the consoles), its
+ * friendships and its links to consoles */
+static void delete_account(int acc) {
+	/* who has to hear about it, as account indices before the removal */
+	bool* notify = calloc((size_t)account_count, sizeof(bool));
+	for(int i = 0; i < friendship_count; i++) {
+		if(friendships[i].a == acc && notify)
+			notify[friendships[i].b] = true;
+		if(friendships[i].b == acc && notify)
+			notify[friendships[i].a] = true;
+	}
+
+	for(int p = player_count - 1; p >= 0; p--)
+		if(players[p].account == acc)
+			drop_player(p);
+	for(int i = 0; i < friendship_count; i++)
+		if(friendships[i].a == acc || friendships[i].b == acc)
+			friendships[i--] = friendships[--friendship_count];
+	bool* linked = calloc((size_t)(device_count ? device_count : 1),
+						  sizeof(bool));
+	for(int d = 0; d < device_count; d++) {
+		struct device* dev = devices + d;
+		int keep = 0;
+		for(int k = 0; k < dev->account_count; k++) {
+			if(dev->accounts[k] == acc) {
+				if(linked)
+					linked[d] = true;
+				continue;
+			}
+			dev->accounts[keep++] = dev->accounts[k];
+		}
+		dev->account_count = keep;
+	}
+
+	/* the account array stays in order: indices above acc move down */
+	lobby_log("admin: account '%s' deleted", accounts[acc].name);
+	memmove(accounts + acc, accounts + acc + 1,
+			sizeof(*accounts) * (size_t)(account_count - acc - 1));
+	account_count--;
+	for(int p = 0; p < player_count; p++)
+		if(players[p].account > acc)
+			players[p].account--;
+	for(int i = 0; i < friendship_count; i++) {
+		if(friendships[i].a > acc)
+			friendships[i].a--;
+		if(friendships[i].b > acc)
+			friendships[i].b--;
+	}
+	for(int d = 0; d < device_count; d++)
+		for(int k = 0; k < devices[d].account_count; k++)
+			if(devices[d].accounts[k] > acc)
+				devices[d].accounts[k]--;
+	data_save();
+
+	for(int i = 0; i < conn_count; i++) {
+		struct lconn* lc = conns[i];
+		if(lc->kind == CONN_CONTROL && !lc->dead && linked
+		   && linked[lc->device]) {
+			push_accounts(lc);
+			push_friends(lc);
+		}
+	}
+	for(int a = 0; notify && a <= account_count; a++)
+		if(notify[a] && a != acc)
+			notify_account(a > acc ? a - 1 : a);
+	free(notify);
+	free(linked);
 }
 
 static char* next_token(char** s) {
@@ -1141,7 +1289,17 @@ static bool admin_command(char* line, JSON_Object* out) {
 		if(p < 0)
 			return admin_fail(out, "no such player");
 		lobby_log("admin: player '%s' deleted", players[p].name);
-		remove_player(p);
+		delete_player(p);
+		admin_ok(out);
+		return true;
+	}
+
+	if(!strcmp(cmd, "delete-account")) {
+		char* an = next_token(&s);
+		int acc = an ? find_account_name(an) : -1;
+		if(acc < 0)
+			return admin_fail(out, "no such account");
+		delete_account(acc);
 		admin_ok(out);
 		return true;
 	}
@@ -1476,6 +1634,7 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	srand((unsigned)time(NULL));
 
 	device_count = account_count = player_count = friendship_count = 0;
+	tombstone_count = 0;
 	code_count = conn_count = session_count = 0;
 	data_load();
 
@@ -1608,6 +1767,7 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	free(accounts);
 	free(players);
 	free(friendships);
+	free(tombstones);
 	free(codes);
 	free(conns);
 	free(sessions);
@@ -1615,10 +1775,12 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	accounts = NULL;
 	players = NULL;
 	friendships = NULL;
+	tombstones = NULL;
 	codes = NULL;
 	conns = NULL;
 	sessions = NULL;
 	device_cap = account_cap = player_cap = friendship_cap = 0;
+	tombstone_cap = 0;
 	code_cap = conn_cap = session_cap = 0;
 	lobby_log("stopped");
 	return 0;

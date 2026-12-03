@@ -54,6 +54,7 @@
 #define LOBBY_MAX_PLAYERS 64     /* per account */
 #define LOBBY_MAX_ACTIVE 4       /* local players of one device */
 #define LOBBY_CODE_LEN 7         /* "K7Q-4MZ" */
+#define LOBBY_MAX_QUERY 64       /* player ids in one DELETED_QUERY */
 
 enum lobby_msg {
 	LMSG_LOGIN = 64,     /* c->l: version, device id, secret */
@@ -73,6 +74,8 @@ enum lobby_msg {
 	LMSG_RELAY_OPEN,     /* l->host: a friend wants in: session, name */
 	LMSG_RELAY_ATTACH,   /* new connection: session + role + credentials */
 	LMSG_NOTICE,         /* l->c: text for the user */
+	LMSG_DELETED_QUERY,  /* c->l: player ids (which were deleted?) */
+	LMSG_DELETED_RESULT, /* l->c: the deleted ones + their former account */
 };
 
 enum lobby_role {
@@ -114,6 +117,12 @@ struct lobby_accounts {
 	struct lobby_account entries[LOBBY_MAX_ACCOUNTS];
 };
 
+/* a deleted player: its id and the account it belonged to */
+struct lobby_deleted {
+	char id[LOBBY_ID_LEN + 1];
+	char account[LOBBY_ID_LEN + 1];
+};
+
 /* --- writers: payload only, wrap in proto_frame_begin/end --- */
 void lobby_write_login(struct wire_buf* b, const char* device_id,
 					   const char* secret);
@@ -136,6 +145,11 @@ void lobby_write_session(struct wire_buf* b, uint32_t session,
 void lobby_write_attach(struct wire_buf* b, uint32_t session,
 						enum lobby_role role, const char* device_id,
 						const char* secret);
+/* a list of ids (count <= LOBBY_MAX_QUERY) */
+void lobby_write_ids(struct wire_buf* b, int count,
+					 const char ids[][LOBBY_ID_LEN + 1]);
+void lobby_write_deleted(struct wire_buf* b, int count,
+						 const struct lobby_deleted* deleted);
 
 /* --- readers: false on malformed data --- */
 bool lobby_read_login(struct wire_reader* r, uint16_t* version,
@@ -157,5 +171,10 @@ bool lobby_read_session(struct wire_reader* r, uint32_t* session,
 						char* other_name, size_t size);
 bool lobby_read_attach(struct wire_reader* r, uint32_t* session,
 					   enum lobby_role* role, char* device_id, char* secret);
+/* max: room in ids / deleted; more entries than that are malformed */
+bool lobby_read_ids(struct wire_reader* r, int* count,
+					char ids[][LOBBY_ID_LEN + 1], int max);
+bool lobby_read_deleted(struct wire_reader* r, int* count,
+						struct lobby_deleted* deleted, int max);
 
 #endif

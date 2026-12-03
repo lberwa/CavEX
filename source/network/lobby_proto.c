@@ -235,3 +235,51 @@ bool lobby_read_attach(struct wire_reader* r, uint32_t* session,
 	*role = (enum lobby_role)rl;
 	return !r->err;
 }
+
+void lobby_write_ids(struct wire_buf* b, int count,
+					 const char ids[][LOBBY_ID_LEN + 1]) {
+	if(count < 0)
+		count = 0;
+	if(count > LOBBY_MAX_QUERY)
+		count = LOBBY_MAX_QUERY;
+	wire_u8(b, (uint8_t)count);
+	for(int i = 0; i < count; i++)
+		wire_str(b, ids[i]);
+}
+
+bool lobby_read_ids(struct wire_reader* r, int* count,
+					char ids[][LOBBY_ID_LEN + 1], int max) {
+	uint8_t n = wire_get_u8(r);
+	if(n > max)
+		return false;
+	for(uint8_t i = 0; i < n; i++)
+		wire_get_str(r, ids[i], LOBBY_ID_LEN + 1);
+	*count = n;
+	return !r->err;
+}
+
+void lobby_write_deleted(struct wire_buf* b, int count,
+						 const struct lobby_deleted* deleted) {
+	if(count < 0)
+		count = 0;
+	if(count > LOBBY_MAX_QUERY)
+		count = LOBBY_MAX_QUERY;
+	wire_u8(b, (uint8_t)count);
+	for(int i = 0; i < count; i++) {
+		wire_str(b, deleted[i].id);
+		wire_str(b, deleted[i].account);
+	}
+}
+
+bool lobby_read_deleted(struct wire_reader* r, int* count,
+						struct lobby_deleted* deleted, int max) {
+	uint8_t n = wire_get_u8(r);
+	if(n > max)
+		return false;
+	for(uint8_t i = 0; i < n; i++) {
+		wire_get_str(r, deleted[i].id, sizeof(deleted[i].id));
+		wire_get_str(r, deleted[i].account, sizeof(deleted[i].account));
+	}
+	*count = n;
+	return !r->err;
+}

@@ -154,6 +154,10 @@ struct device {
 	char join_fail[96];
 	uint32_t session;
 	bool got_session, got_relay_open, login_ok, login_fail;
+	/* last DELETED_RESULT */
+	struct lobby_deleted deleted[64];
+	int deleted_count;
+	bool got_deleted;
 };
 
 static bool dev_open(struct device* k, const char* id, const char* secret) {
@@ -195,6 +199,10 @@ static void dev_run(struct device* k, uint32_t ms) {
 				case LMSG_NOTICE:
 					lobby_read_text(&r, k->last_notice, sizeof(k->last_notice));
 					break;
+				case LMSG_DELETED_RESULT:
+					k->got_deleted = lobby_read_deleted(&r, &k->deleted_count,
+														k->deleted, 64);
+					break;
 				case LMSG_JOIN_FAIL:
 					lobby_read_text(&r, k->join_fail, sizeof(k->join_fail));
 					break;
@@ -234,6 +242,17 @@ static void dev_activate(struct device* k, int count,
 	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_ACTIVATE);
 	lobby_write_activate(&k->c.out, count, ids);
 	net_conn_end(&k->c, f);
+}
+
+/* ask which of these player ids were deleted; answer in k->deleted */
+static void dev_deleted_query(struct device* k, int count,
+							  const char ids[][LOBBY_ID_LEN + 1]) {
+	k->got_deleted = false;
+	k->deleted_count = 0;
+	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_DELETED_QUERY);
+	lobby_write_ids(&k->c.out, count, ids);
+	net_conn_end(&k->c, f);
+	dev_run(k, 150);
 }
 
 static void dev_join(struct device* k, const char* me, const char* host) {
@@ -528,7 +547,14 @@ int main(void) {
 			  && !strcmp(C.accounts.entries[0].players[0].name,
 						 "Carlos the 2nd"),
 		  "console sees the new name");
-	CHECK(admin_ok("player carol Second"), "second player for carol");
+	char second_id[1][LOBBY_ID_LEN + 1] = {""};
+	o = admin("player carol Second");
+	if(json_object_get_string(o, "id"))
+		snprintf(second_id[0], sizeof(second_id[0]), "%s",
+				 json_object_get_string(o, "id"));
+	CHECK(second_id[0][0], "second player for carol");
+	char carol_id[LOBBY_ID_LEN + 1];
+	snprintf(carol_id, sizeof(carol_id), "%s", C.accounts.entries[0].id);
 	snprintf(cmd, sizeof(cmd), "rename %s SECOND", carl->id);
 	CHECK(!strcmp(admin_error(cmd), "name taken"),
 		  "rename to a name of the account refused");
@@ -541,6 +567,22 @@ int main(void) {
 			  && !strcmp(C.accounts.entries[0].players[0].name, "Second"),
 		  "console lost the deleted player");
 	CHECK(!strcmp(admin_error(cmd), "no such player"), "deleted twice");
+
+	/* a deleted player leaves a tombstone, an unknown id is just unknown */
+	char query[2][LOBBY_ID_LEN + 1];
+	snprintf(query[0], sizeof(query[0]), "%s", c_id[0]);
+	snprintf(query[1], sizeof(query[1]), "%s", "0000000000000000");
+	dev_deleted_query(&C, 2, (const char(*)[LOBBY_ID_LEN + 1])query);
+	CHECK(C.got_deleted && C.deleted_count == 1
+			  && !strcmp(C.deleted[0].id, c_id[0])
+			  && !strcmp(C.deleted[0].account, carol_id),
+		  "delete leaves a tombstone (%d)", C.deleted_count);
+
+	/* renaming is not deleting */
+	snprintf(cmd, sizeof(cmd), "rename %s Second2", second_id[0]);
+	CHECK(admin_ok(cmd), "rename Second");
+	dev_deleted_query(&C, 1, (const char(*)[LOBBY_ID_LEN + 1])second_id);
+	CHECK(C.got_deleted && C.deleted_count == 0, "rename is not delete");
 	/* fill carol up: "Second" plus 63 more makes 64 */
 	for(int i = 1; i < 64; i++) {
 		char filler[48];
@@ -584,6 +626,46 @@ int main(void) {
 	dev_run(&B, 150);
 	CHECK(friend_named(&B, "Alice") && friend_named(&B, "Alicia"),
 		  "friendship persisted over restart (%d)", B.friends.count);
+	dev_deleted_query(&B, 1, (const char(*)[LOBBY_ID_LEN + 1])c_id);
+	CHECK(B.got_deleted && B.deleted_count == 1,
+		  "tombstones survive a restart");
+
+	/* deleting an account: its players go without tombstones, and so do its
+	 * links and friendships */
+	{
+		CHECK(admin_ok("account temp") && admin_ok("friend bob temp"),
+			  "temp account");
+		char tmp_id[1][LOBBY_ID_LEN + 1] = {""};
+		o = admin("player temp Tmp");
+		if(json_object_get_string(o, "id"))
+			snprintf(tmp_id[0], sizeof(tmp_id[0]), "%s",
+					 json_object_get_string(o, "id"));
+		static struct device G;
+		dev_open(&G, "1212121212121212", "0123456789abcdef0123456789abcdef");
+		dev_run(&G, 150);
+		dev_link(&G, "temp");
+		CHECK(G.accounts.count == 1, "temp linked");
+		CHECK(admin_ok("delete-account temp"), "delete-account");
+		dev_run(&G, 150);
+		CHECK(G.accounts.count == 0, "the console lost the account");
+		dev_deleted_query(&B, 1, (const char(*)[LOBBY_ID_LEN + 1])tmp_id);
+		CHECK(B.got_deleted && B.deleted_count == 0,
+			  "no tombstones for the players of a deleted account");
+		o = admin("friends bob");
+		bool temp_friend = false;
+		JSON_Array* fl2 = json_object_get_array(o, "friends");
+		for(size_t i = 0; i < json_array_get_count(fl2); i++)
+			if(!strcmp(json_object_get_string(json_array_get_object(fl2, i),
+											  "account"),
+					   "temp"))
+				temp_friend = true;
+		CHECK(!temp_friend, "friendship gone");
+		CHECK(!strcmp(admin_error("players temp"), "no such account"),
+			  "account gone");
+		CHECK(!strcmp(admin_error("delete-account temp"), "no such account"),
+			  "deleted twice");
+		net_conn_close(&G.c);
+	}
 
 	/* a big friends list: 5 befriended accounts with 64 players each are
 	 * more than one list holds; hosting and online friends come first */
