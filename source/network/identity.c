@@ -207,8 +207,6 @@ void identity_tag(char out[5]) {
 }
 
 void identity_player_key(int index, char* out, size_t size) {
-	if(index <= 0)
-		snprintf(out, size, "%s", identity_console_id());
-	else
-		snprintf(out, size, "%s_%d", identity_console_id(), index + 1);
+	const char* id = identity_local_profile(index);
+	snprintf(out, size, "%s%s", id ? "p_" : "", id ? id : "");
 }

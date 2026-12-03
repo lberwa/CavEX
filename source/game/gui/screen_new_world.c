@@ -37,6 +37,7 @@
 #include "../../graphics/gui_util.h"
 #include "../../m-lib/m-string.h"
 #include "../../network/server_interface.h"
+#include "../../network/identity.h"
 #include "../../network/net_world.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
@@ -278,6 +279,9 @@ static void new_world_generate(void) {
 	rpc.player_id = 0;
 	rpc.payload.load_world.num_players = (uint8_t)splitscreen_player_count();
 #endif
+	for(int i = 0; i < SRPC_LOCAL_SLOTS; i++)
+		identity_player_key(i, rpc.payload.load_world.player_keys[i],
+							SRPC_PLAYER_KEY_LEN);
 	string_init_set_str(rpc.payload.load_world.name, path);
 	rpc.payload.load_world.find_spawn = true; /* new world -> snap spawn to ground */
 	net_world_loading(path, world_name);

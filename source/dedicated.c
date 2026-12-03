@@ -342,6 +342,7 @@ int dedicated_run(const struct cli_options* opt) {
 	load.player_id = 0;
 	load.payload.load_world.num_players = 1;
 	load.payload.load_world.find_spawn = opt->new_world;
+	/* the server plays no player of its own: no save keys */
 	string_init_set_str(load.payload.load_world.name, path);
 	svin_rpc_send(&load);
 

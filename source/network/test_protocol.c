@@ -164,7 +164,18 @@ static void check_server_roundtrip(const struct server_rpc* in, const char* name
 			string_clear(out.payload.load_world.name);
 	}
 
+	/* a load_world cut right before the save keys is the format of older
+	 * senders, which stays readable */
+	size_t old_format_len = (size_t)-1;
+	if(in->type == SRPC_LOAD_WORLD) {
+		old_format_len = a.len;
+		for(int i = 0; i < SRPC_LOCAL_SLOTS; i++)
+			old_format_len -= 2 + strlen(in->payload.load_world.player_keys[i]);
+	}
+
 	for(size_t cut = 0; cut < a.len; cut++) {
+		if(cut == old_format_len)
+			continue;
 		struct server_rpc t;
 		wire_reader_init(&r, a.data, cut);
 		enum proto_result tr = proto_read_server_rpc(&r, &t, &net_id);
@@ -241,6 +252,10 @@ static void test_server_rpcs(void) {
 	string_init_set_str(lw.payload.load_world.name, "saves/World 1");
 	lw.payload.load_world.find_spawn = true;
 	lw.payload.load_world.num_players = 2;
+	/* save keys of the local slots: slot 1 plays, slot 2 is empty */
+	snprintf(lw.payload.load_world.player_keys[0],
+			 sizeof(lw.payload.load_world.player_keys[0]), "%s",
+			 "p_0123456789abcdef");
 	check_server_roundtrip(&lw, "load_world");
 
 	struct wire_buf b;
@@ -254,8 +269,11 @@ static void test_server_rpcs(void) {
 			  && !strcmp(string_get_cstr(out.payload.load_world.name),
 						 "saves/World 1")
 			  && out.payload.load_world.find_spawn
-			  && out.payload.load_world.num_players == 2,
-		  "load_world content");
+			  && out.payload.load_world.num_players == 2
+			  && !strcmp(out.payload.load_world.player_keys[0],
+						 "p_0123456789abcdef")
+			  && out.payload.load_world.player_keys[1][0] == 0,
+		  "load_world content with the players' save keys");
 	string_clear(out.payload.load_world.name);
 	string_clear(lw.payload.load_world.name);
 	wire_free(&b);

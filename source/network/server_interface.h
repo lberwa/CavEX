@@ -25,6 +25,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* local slots of one client (= SVOUT_LOCAL_SLOTS) and the save key of each
+ * ("p_" + player id) */
+#define SRPC_LOCAL_SLOTS 4
+#define SRPC_PLAYER_KEY_LEN 20
+
 #define MAX_PLAYER_HEALTH 160
 #define HEALTH_PER_HEART 16
 #define MAX_PLAYER_FOOD 20
@@ -95,6 +100,8 @@ struct server_rpc {
 			string_t name;
 			bool find_spawn; /* new world: place spawn on solid ground */
 			uint8_t num_players; /* local players of this client (0 = keep) */
+			/* save key per local slot, "" = nothing is saved for it */
+			char player_keys[SRPC_LOCAL_SLOTS][SRPC_PLAYER_KEY_LEN];
 		} load_world;
 		struct {
 			uint8_t view_distance;     /* requested view distance in chunks */

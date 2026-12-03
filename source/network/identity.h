@@ -38,7 +38,8 @@ const char* identity_console_id(void);
 const char* identity_secret(void);
 /* "3F2A" */
 void identity_tag(char out[5]);
-/* save key of local player index i: id for player 0, "id_2" ... */
+/* world save key of local slot index: "p_<player id>", "" if the slot has
+ * no player */
 void identity_player_key(int index, char* out, size_t size);
 /* CAVEX_PROFILE environment variable (sanitized) or NULL. A profile is a
  * second identity on the same machine: own id, own secret, name suffix. */

@@ -31,6 +31,7 @@
 #include "server_world.h"
 #include "../entity/entity.h"
 #include "client_interface.h"
+#include "server_interface.h"
 #include "chunk_set.h"
 
 #define MAX_REGIONS 4
@@ -249,6 +250,8 @@ struct server_local {
 	/* Number of active players (from SRPC_LOAD_WORLD / SRPC_CLIENT_SETTINGS).
 	 * The server never reads the client's gstate. */
 	int num_players;
+	/* save key of each local slot ("p_<player id>", "" = not saved) */
+	char local_keys[SRPC_LOCAL_SLOTS][SRPC_PLAYER_KEY_LEN];
 	bool debug_no_damage;
 	/* dedicated server: no local player; player 0 only anchors the world
 	 * load and is deactivated afterwards */

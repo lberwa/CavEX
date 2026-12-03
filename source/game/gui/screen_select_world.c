@@ -30,6 +30,7 @@
 #include "../../graphics/gfx_settings.h"
 #include "../../network/level_archive.h"
 #include "../../network/server_interface.h"
+#include "../../network/identity.h"
 #include "../../network/net_world.h"
 #include "../../platform/gfx.h"
 #include "../../platform/input.h"
@@ -225,6 +226,9 @@ static void screen_sworld_update(struct screen* s, float dt) {
 			rpc.payload.load_world.num_players
 				= (uint8_t)splitscreen_player_count();
 #endif
+			for(int i = 0; i < SRPC_LOCAL_SLOTS; i++)
+				identity_player_key(i, rpc.payload.load_world.player_keys[i],
+									SRPC_PLAYER_KEY_LEN);
 			string_init_set(rpc.payload.load_world.name, opt.path);
 			net_world_loading(string_get_cstr(opt.path),
 							  string_get_cstr(opt.name));

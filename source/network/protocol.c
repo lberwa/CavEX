@@ -187,6 +187,8 @@ bool proto_write_server_rpc(struct wire_buf* b, const struct server_rpc* c,
 			wire_str(b, string_get_cstr(c->payload.load_world.name));
 			wire_bool(b, c->payload.load_world.find_spawn);
 			wire_u8(b, c->payload.load_world.num_players);
+			for(int i = 0; i < SRPC_LOCAL_SLOTS; i++)
+				wire_str(b, c->payload.load_world.player_keys[i]);
 			break;
 		case SRPC_ENTITY_ATTACK:
 			wire_u32(b, c->payload.entity_attack.entity_id);
@@ -326,6 +328,14 @@ enum proto_result proto_read_server_rpc(struct wire_reader* r,
 			wire_get_str(r, name, sizeof(name));
 			c->payload.load_world.find_spawn = wire_get_bool(r);
 			c->payload.load_world.num_players = wire_get_u8(r);
+			/* newer field, all or nothing: older senders do not have it */
+			bool has_keys = wire_remaining(r) > 0;
+			for(int i = 0; i < SRPC_LOCAL_SLOTS; i++) {
+				c->payload.load_world.player_keys[i][0] = 0;
+				if(has_keys)
+					wire_get_str(r, c->payload.load_world.player_keys[i],
+								 SRPC_PLAYER_KEY_LEN);
+			}
 			if(r->err)
 				return PROTO_ERROR;
 			string_init_set_str(c->payload.load_world.name, name);

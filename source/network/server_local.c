@@ -157,99 +157,15 @@ static int64_t server_local_last_played(void) {
 	return current;
 }
 
-struct server_player2_save {
-	uint32_t magic;
-	uint32_t version;
-	double x, y, z;
-	float rx, ry;
-	int dimension;
-	short health;
-	int oxygen;
-	int spawn_x, spawn_y, spawn_z;
-	float vel_y, old_vel_y, fall_distance;
-	bool creative;
-	bool has_pos;
-	int hotbar_slot;
-	struct item_data picked_item;
-	struct item_data items[INVENTORY_SIZE];
-};
-
-static void server_local_player2_path(const struct server_local* s,
-									char* path, size_t path_size) {
-	snprintf(path, path_size, "%s/player2.dat", string_get_cstr(s->level_name));
-}
-
-static void server_local_save_player2(const struct server_local* s) {
-	if(!s || !s->world_initialized || s->players[1]->inventory.capacity < INVENTORY_SIZE)
-		return;
-	struct server_player2_save save = {
-		.magic = 0x32564346U,
-		.version = 2,
-	};
-	const struct server_player* player = s->players[1];
-	save.x = player->x;
-	save.y = player->y;
-	save.z = player->z;
-	save.rx = player->rx;
-	save.ry = player->ry;
-	save.dimension = player->dimension;
-	save.health = player->health;
-	save.oxygen = player->oxygen;
-	save.spawn_x = player->spawn_x;
-	save.spawn_y = player->spawn_y;
-	save.spawn_z = player->spawn_z;
-	save.vel_y = player->vel_y;
-	save.old_vel_y = player->old_vel_y;
-	save.fall_distance = player->fall_distance;
-	save.creative = player->creative;
-	save.has_pos = player->has_pos;
-	save.hotbar_slot = player->inventory.hotbar_slot;
-	save.picked_item = player->inventory.picked_item;
-	memcpy(save.items, player->inventory.items,
-	       sizeof(save.items));
-	char path[512];
-	server_local_player2_path(s, path, sizeof(path));
-	FILE* file = fopen(path, "wb");
-	if(file) {
-		fwrite(&save, sizeof(save), 1, file);
-		fclose(file);
+/* the local players of this console, each under its own save key; a slot
+ * that has not finished loading keeps its file (its state is no save) */
+static void server_local_save_local_players(struct server_local* s) {
+	const char* level_dir = string_get_cstr(s->level_name);
+	for(int i = 0; i < s->num_players && i < SVOUT_LOCAL_SLOTS; i++) {
+		const struct server_player* p = s->players[i];
+		if(s->local_keys[i][0] && p->finished_loading)
+			player_save_store(level_dir, s->local_keys[i], p);
 	}
-}
-
-static void server_local_load_player2(struct server_local* s) {
-	if(!s || s->players[1]->inventory.capacity < INVENTORY_SIZE)
-		return;
-	char path[512];
-	server_local_player2_path(s, path, sizeof(path));
-	FILE* file = fopen(path, "rb");
-	if(!file)
-		return;
-	struct server_player2_save save;
-	bool valid = fread(&save, sizeof(save), 1, file) == 1
-					 && save.magic == 0x32564346U && save.version == 2
-					 && save.has_pos;
-	fclose(file);
-	if(!valid)
-		return;
-	struct server_player* player = s->players[1];
-	player->x = save.x;
-	player->y = save.y;
-	player->z = save.z;
-	player->rx = save.rx;
-	player->ry = save.ry;
-	player->dimension = save.dimension;
-	player->health = save.health;
-	player->oxygen = save.oxygen;
-	player->spawn_x = save.spawn_x;
-	player->spawn_y = save.spawn_y;
-	player->spawn_z = save.spawn_z;
-	player->vel_y = save.vel_y;
-	player->old_vel_y = save.old_vel_y;
-	player->fall_distance = save.fall_distance;
-	player->creative = save.creative;
-	player->inventory.hotbar_slot = save.hotbar_slot;
-	player->inventory.picked_item = save.picked_item;
-	memcpy(player->inventory.items, save.items, sizeof(save.items));
 }
 
 static const int server_local_spawn_animals[] = {
@@ -1889,11 +1805,9 @@ static void server_local_player_join(struct server_local* s, int slot,
 	snprintf(p->save_key, sizeof(p->save_key), "%s",
 			 key && key[0] ? key : p->name);
 
-	/* returning player: restore position, vitals and inventory. A player
-	 * from before the console ids had a name-keyed file: take it over. */
+	/* returning player: restore position, vitals and inventory */
 	const char* level_dir = string_get_cstr(s->level_name);
-	bool loaded = player_save_load(level_dir, p->save_key, p)
-		|| player_save_load(level_dir, p->name, p);
+	bool loaded = player_save_load(level_dir, p->save_key, p);
 	if(loaded && p->dimension == WORLD_DIM_NETHER && !s->worlds[1].initialized) {
 		/* the Nether is not running: back to the overworld spawn */
 		p->dimension = WORLD_DIM_OVERWORLD;
@@ -2992,12 +2906,16 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				.payload.world_reset.local_entity = 0,
 			});
 
-			level_archive_write_player(
-				&s->level, (vec3) {player->x, player->y, player->z},
-				(vec2) {player->rx, player->ry}, NULL, player->dimension);
-			server_local_save_player2(s);
-
-			level_archive_write_inventory(&s->level, &player->inventory);
+			/* level.dat keeps player 1 like before (older versions and
+			 * tools read it); the players themselves are saved by id */
+			{
+				struct server_player* p0 = s->players[0];
+				level_archive_write_player(
+					&s->level, (vec3) {p0->x, p0->y, p0->z},
+					(vec2) {p0->rx, p0->ry}, NULL, p0->dimension);
+				level_archive_write_inventory(&s->level, &p0->inventory);
+			}
+			server_local_save_local_players(s);
 			level_archive_write_creative_inventory(
 				&s->level, s->creative_saved_items,
 				CREATIVE_INVENTORY_SIZE);
@@ -3354,6 +3272,8 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			string_set(s->level_name, call->payload.load_world.name);
 			string_clear(call->payload.load_world.name);
 			s->find_spawn = call->payload.load_world.find_spawn;
+			memcpy(s->local_keys, call->payload.load_world.player_keys,
+				   sizeof(s->local_keys));
 #ifdef SRPC_LOAD_WORLD_DEBUG
 			CAVEX_DEBUG_PRINTF("[DEBUG server_local SRPC_LOAD_WORLD] name='%s'\n", string_get_cstr(s->level_name));
 #endif
@@ -3390,9 +3310,12 @@ static void server_local_process(struct server_rpc* call, void* user) {
 				level_archive_read(&s->level, LEVEL_TIME, &s->world_time, 0);
 
 				{
+					/* the world's game mode; players with a save of their own
+					 * get theirs back below */
 					int32_t gm = 0;
 					level_archive_read(&s->level, LEVEL_PLAYER_GAMEMODE, &gm, 0);
-					s->players[0]->creative = (gm == 1);
+					for(int i = 0; i < s->num_players && i < SVOUT_LOCAL_SLOTS; i++)
+						s->players[i]->creative = (gm == 1);
 				}
 
 				// Read health/spawn if present (old `level.dat` may not have it).
@@ -3439,9 +3362,13 @@ static void server_local_process(struct server_rpc* call, void* user) {
 							sp->portal_ticks_sent = -1; /* resend 0 to the client */
 						}
 
-					// Load only the primary inventory from `level.dat` (vanilla format).
-					level_archive_read_inventory(&s->level, &s->players[0]->inventory);
-					server_local_load_player2(s);
+					/* every local player has a save of its own under its id; a
+					 * player new to this world keeps the defaults above */
+					for(int i = 0; i < player_count && i < SVOUT_LOCAL_SLOTS; i++)
+						if(s->local_keys[i][0])
+							player_save_load(string_get_cstr(s->level_name),
+											 s->local_keys[i], s->players[i]);
+					dim = s->players[0]->dimension;
 #else
 						player->dimension = dim;
 					player->x = base_pos[0];
