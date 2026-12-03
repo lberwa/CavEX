@@ -190,15 +190,28 @@ bool lobby_read_host_start(struct wire_reader* r, char* host_player,
 	return !r->err;
 }
 
-void lobby_write_join(struct wire_buf* b, const char* player,
+void lobby_write_join(struct wire_buf* b, int count,
+					  const char players[][LOBBY_ID_LEN + 1],
 					  const char* host_player) {
-	wire_str(b, player);
+	if(count < 1)
+		count = 1;
+	if(count > LOBBY_MAX_ACTIVE)
+		count = LOBBY_MAX_ACTIVE;
+	wire_u8(b, (uint8_t)count);
+	for(int i = 0; i < count; i++)
+		wire_str(b, players[i]);
 	wire_str(b, host_player);
 }
 
-bool lobby_read_join(struct wire_reader* r, char* player, char* host_player) {
-	wire_get_str(r, player, LOBBY_ID_LEN + 1);
+bool lobby_read_join(struct wire_reader* r, int* count,
+					 char players[][LOBBY_ID_LEN + 1], char* host_player) {
+	uint8_t n = wire_get_u8(r);
+	if(n < 1 || n > LOBBY_MAX_ACTIVE)
+		return false;
+	for(uint8_t i = 0; i < n; i++)
+		wire_get_str(r, players[i], LOBBY_ID_LEN + 1);
 	wire_get_str(r, host_player, LOBBY_ID_LEN + 1);
+	*count = n;
 	return !r->err;
 }
 

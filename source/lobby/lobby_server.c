@@ -808,15 +808,22 @@ static void handle_host_start(struct lconn* lc, struct wire_reader* r) {
 }
 
 static void handle_join(struct lconn* lc, struct wire_reader* r) {
-	char pid[LOBBY_ID_LEN + 1], hid[LOBBY_ID_LEN + 1];
-	if(!lobby_read_join(r, pid, hid))
+	char ids[LOBBY_MAX_ACTIVE][LOBBY_ID_LEN + 1], hid[LOBBY_ID_LEN + 1];
+	int count;
+	if(!lobby_read_join(r, &count, ids, hid))
 		return;
-	int me = find_player(pid);
-	int host = find_player(hid);
-	if(me < 0 || !conn_has_active(lc, me)) {
-		send_text(lc, LMSG_JOIN_FAIL, "Pick an online player first");
-		return;
+	/* online only account players play: every slot of the joining console
+	 * must be one that is active on it */
+	for(int i = 0; i < count; i++) {
+		int p = find_player(ids[i]);
+		if(p < 0 || !conn_has_active(lc, p)) {
+			send_text(lc, LMSG_JOIN_FAIL,
+					  "Only account players can play online");
+			return;
+		}
 	}
+	int me = find_player(ids[0]);
+	int host = find_player(hid);
 	if(host < 0
 	   || !accounts_friends(players[me].account, players[host].account)) {
 		send_text(lc, LMSG_JOIN_FAIL, "Not a friend");

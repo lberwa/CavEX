@@ -297,9 +297,14 @@ static void dev_deleted_query(struct device* k, int count,
 	dev_run(k, 150);
 }
 
-static void dev_join(struct device* k, const char* me, const char* host) {
+/* join with the players of the local slots (players[0] asks) */
+static void dev_join(struct device* k, int count,
+					 const char players[][LOBBY_ID_LEN + 1],
+					 const char* host) {
+	k->join_fail[0] = 0;
+	k->got_session = false;
 	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_JOIN);
-	lobby_write_join(&k->c.out, me, host);
+	lobby_write_join(&k->c.out, count, players, host);
 	net_conn_end(&k->c, f);
 }
 
@@ -595,13 +600,26 @@ int main(void) {
 	}
 
 	/* a stranger may not join */
-	dev_join(&C, carl->id, bob->id);
+	dev_join(&C, 1, (const char(*)[LOBBY_ID_LEN + 1])c_id, bob->id);
 	dev_run(&C, 150);
 	CHECK(!strcmp(C.join_fail, "Not a friend"), "stranger refused: '%s'",
 		  C.join_fail);
 
-	/* join through the relay */
-	dev_join(&A, alice->id, bob->id);
+	/* every player of a join must be an account player that is online on
+	 * this console: Alicia is not activated yet */
+	const struct lobby_profile* alicia = profile_named(&A, "Alicia");
+	char pair[2][LOBBY_ID_LEN + 1];
+	snprintf(pair[0], sizeof(pair[0]), "%s", alice->id);
+	snprintf(pair[1], sizeof(pair[1]), "%s", alicia ? alicia->id : "");
+	dev_join(&A, 2, (const char(*)[LOBBY_ID_LEN + 1])pair, bob->id);
+	dev_run(&A, 150);
+	CHECK(!strcmp(A.join_fail, "Only account players can play online"),
+		  "join with a slot that is no account player: '%s'", A.join_fail);
+
+	/* join through the relay, two account players at once */
+	dev_activate(&A, 2, (const char(*)[LOBBY_ID_LEN + 1])pair);
+	dev_run(&A, 100);
+	dev_join(&A, 2, (const char(*)[LOBBY_ID_LEN + 1])pair, bob->id);
 	dev_run(&A, 150);
 	dev_run(&B, 150);
 	CHECK(A.got_session && B.got_relay_open && A.session == B.session,

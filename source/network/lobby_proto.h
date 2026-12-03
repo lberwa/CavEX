@@ -68,7 +68,7 @@ enum lobby_msg {
 	LMSG_FRIENDS,        /* l->c: for player id + its friends (pushed) */
 	LMSG_HOST_START,     /* c->l: host player, world, players, protocol */
 	LMSG_HOST_STOP,      /* c->l */
-	LMSG_JOIN,           /* c->l: joining player id, host player id */
+	LMSG_JOIN,           /* c->l: player ids of the slots, host player id */
 	LMSG_JOIN_SESSION,   /* l->c: session for the relay, host name */
 	LMSG_JOIN_FAIL,      /* l->c: reason */
 	LMSG_RELAY_OPEN,     /* l->host: a friend wants in: session, name */
@@ -155,7 +155,9 @@ void lobby_write_friends(struct wire_buf* b, const char* for_player,
 void lobby_write_host_start(struct wire_buf* b, const char* host_player,
 							const char* world, uint16_t players,
 							uint16_t game_version);
-void lobby_write_join(struct wire_buf* b, const char* player,
+/* the players of the local slots (players[0] asks), 1..LOBBY_MAX_ACTIVE */
+void lobby_write_join(struct wire_buf* b, int count,
+					  const char players[][LOBBY_ID_LEN + 1],
 					  const char* host_player);
 void lobby_write_session(struct wire_buf* b, uint32_t session,
 						 const char* other_name);
@@ -189,7 +191,8 @@ bool lobby_read_friends(struct wire_reader* r, char* for_player,
 bool lobby_read_host_start(struct wire_reader* r, char* host_player,
 						   char* world, size_t size, uint16_t* players,
 						   uint16_t* game_version);
-bool lobby_read_join(struct wire_reader* r, char* player, char* host_player);
+bool lobby_read_join(struct wire_reader* r, int* count,
+					 char players[][LOBBY_ID_LEN + 1], char* host_player);
 bool lobby_read_session(struct wire_reader* r, uint32_t* session,
 						char* other_name, size_t size);
 bool lobby_read_attach(struct wire_reader* r, uint32_t* session,

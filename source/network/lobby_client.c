@@ -46,7 +46,7 @@ enum lobby_cmd_type {
 	CMD_ACTIVATE,   /* ids */
 	CMD_HOST_START, /* arg = host player, world, players */
 	CMD_HOST_STOP,
-	CMD_JOIN,       /* arg = joining player, arg2 = host player */
+	CMD_JOIN,       /* ids/count = players of the slots, arg2 = host player */
 };
 
 struct lobby_cmd {
@@ -207,7 +207,9 @@ static void send_cmd_frame(struct net_conn* c, const struct lobby_cmd* cmd) {
 			break;
 		case CMD_JOIN:
 			f = net_conn_begin(c, (enum proto_msg)LMSG_JOIN);
-			lobby_write_join(&c->out, cmd->arg, cmd->arg2);
+			lobby_write_join(&c->out, cmd->count,
+							 (const char(*)[LOBBY_ID_LEN + 1])cmd->ids,
+							 cmd->arg2);
 			break;
 		default: return;
 	}
@@ -821,7 +823,8 @@ bool lobby_client_join(const char* host_player_id) {
 		snprintf(join_text, sizeof(join_text), "Not connected to the lobby");
 		return false;
 	}
-	if(local_players(ids) == 0) {
+	int n = local_players(ids);
+	if(n == 0) {
 		join_result = -1;
 		snprintf(join_text, sizeof(join_text),
 				 "Guests can only play on the LAN");
@@ -830,7 +833,8 @@ bool lobby_client_join(const char* host_player_id) {
 	struct lobby_cmd* c = new_cmd(CMD_JOIN);
 	if(!c)
 		return false;
-	snprintf(c->arg, sizeof(c->arg), "%s", ids[0]);
+	c->count = n;
+	memcpy(c->ids, ids, sizeof(ids));
 	snprintf(c->arg2, sizeof(c->arg2), "%s", host_player_id);
 	join_waiting = true;
 	queue(c);
