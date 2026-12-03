@@ -3860,6 +3860,18 @@
       "source/network/lobby_client.h"
     ],
     [
+      "source/network/players.c",
+      "source/network/players.c"
+    ],
+    [
+      "source/network/players.h",
+      "source/network/players.h"
+    ],
+    [
+      "source/network/test_players.c",
+      "source/network/test_players.c"
+    ],
+    [
       "source/lobby/lobby_server.c",
       "source/lobby/lobby_server.c"
     ],
