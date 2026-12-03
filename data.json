@@ -3872,6 +3872,18 @@
       "source/network/test_players.c"
     ],
     [
+      "source/network/legacy_players.c",
+      "source/network/legacy_players.c"
+    ],
+    [
+      "source/network/legacy_players.h",
+      "source/network/legacy_players.h"
+    ],
+    [
+      "source/network/test_legacy.c",
+      "source/network/test_legacy.c"
+    ],
+    [
       "source/lobby/lobby_server.c",
       "source/lobby/lobby_server.c"
     ],

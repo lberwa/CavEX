@@ -336,6 +336,7 @@ set(CAVEX_SOURCES
 				source/network/identity.c
 				source/network/lobby_client.c
 				source/network/players.c
+				source/network/legacy_players.c
 				source/network/lobby_proto.c
 				source/platform/device_id.c
 				source/run_python.c
@@ -539,6 +540,20 @@ endif()
 target_link_libraries(cavex_server ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB)
 if(NOT WIN32)
 	target_link_libraries(cavex_server m)
+endif()
+
+# Taking over the player data of release worlds: needs level.dat and the
+# per-player saves, so it is built from the server's sources without main.
+if(IS_PC_BUILD AND NOT WIN32)
+	set(TEST_LEGACY_SOURCES ${CAVEX_SERVER_SOURCES})
+	list(REMOVE_ITEM TEST_LEGACY_SOURCES source/main.c)
+	add_executable(test_legacy source/network/test_legacy.c ${TEST_LEGACY_SOURCES})
+	target_compile_definitions(test_legacy PRIVATE PLATFORM_PC CGLM_ALL_UNALIGNED
+		CAVEX_HEADLESS=1 CAVEX_NO_MPG123=1 CAVEX_NO_PYTHON=1 LEGACY_TESTING=1)
+	target_include_directories(test_legacy PRIVATE ${CAVEX_INCLUDES})
+	set_target_properties(test_legacy PROPERTIES C_STANDARD 99 CXX_STANDARD 98)
+	target_compile_options(test_legacy PRIVATE -fwrapv)
+	target_link_libraries(test_legacy ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB m)
 endif()
 
 
