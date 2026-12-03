@@ -104,6 +104,9 @@ struct keyboard_player_state {
 	int nkeys, rowcount[8];
 	int box_x, box_y, box_w, box_h;
 	int title_x, title_y, font, scale;
+	/* size of the last render2D pass: update lays out and hit-tests the keys
+	 * with exactly this size, so they are where they were drawn */
+	int render_w, render_h;
 };
 
 static struct keyboard_player_state keyboard_players[4];
@@ -382,10 +385,16 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 	kb_blink += dt;
 	int player = gstate_active_player();
 
-	/* use the logical GUI size (constant regardless of the current render pass)
-	 * so the layout matches render2D and the pointer lands on the right key */
+	/* lay out with the size render2D drew with (the logical GUI size can
+	 * differ, e.g. in a stretched window, and then the pointer hit keys far
+	 * above the drawn ones); before the first frame use the GUI size */
 	int view_w, view_h;
-	screen_viewport_size(player, &view_w, &view_h);
+	if(KB_STATE.render_w > 0 && KB_STATE.render_h > 0) {
+		view_w = KB_STATE.render_w;
+		view_h = KB_STATE.render_h;
+	} else {
+		screen_viewport_size(player, &view_w, &view_h);
+	}
 	kb_scale = kb_choose_scale(view_w, view_h);
 	kb_layout(view_w, view_h, kb_scale);
 
@@ -494,6 +503,8 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 
 static void screen_keyboard_render2D(struct screen* s, int width, int height) {
 	(void)s;
+	KB_STATE.render_w = width;
+	KB_STATE.render_h = height;
 	kb_scale = kb_choose_scale(width, height);
 	kb_layout(width, height, kb_scale);
 
@@ -609,6 +620,8 @@ void screen_keyboard_open_player(int player, char* target, size_t max_len,
 	kb_caret = (int)kb_len;
 	kb_view_start = 0;
 	kb_blink = 0.0F;
+	/* the view may have changed since the last time (split screen, window) */
+	KB_STATE.render_w = KB_STATE.render_h = 0;
 
 	kb_shift = false;
 	kb_caps = false;
