@@ -115,9 +115,14 @@ static bool online(void) {
 	return lobby_client_state() == LOBBYC_ONLINE;
 }
 
+/* all players fit: PL_ROWS rows; else the page arrows take the last row */
+static int rows_per_page(void) {
+	return players_count() > PL_ROWS ? PL_ROWS - 1 : PL_ROWS;
+}
+
 static int page_count(void) {
 	int n = players_count();
-	return n == 0 ? 1 : (n + PL_ROWS - 1) / PL_ROWS;
+	return n == 0 ? 1 : (n + rows_per_page() - 1) / rows_per_page();
 }
 
 static void show_message(const char* text) {
@@ -468,8 +473,11 @@ static void screen_manage_players_update(struct screen* s, float dt) {
 static void render_list(int vw, int x0, int bh) {
 	gutil_text_fit(vw / 2, 44, lobby_client_status(), 12, vw - 20);
 	int top = 66, pitch = 44;
-	int first = page * PL_ROWS;
-	for(int i = 0; i < PL_ROWS && first + i < players_count(); i++) {
+	if(page >= page_count())
+		page = page_count() - 1; /* players were deleted meanwhile */
+	int rows = rows_per_page();
+	int first = page * rows;
+	for(int i = 0; i < rows && first + i < players_count(); i++) {
 		const struct player_entry* p = players_get(first + i);
 		snprintf(row_labels[i], sizeof(row_labels[i]), "%s", p->name);
 		if(p->kind == PLAYER_ACCOUNT)
@@ -482,16 +490,17 @@ static void render_list(int vw, int x0, int bh) {
 		gutil_text_fit(x0 + 260 + 90, top + i * pitch + 12, tag_labels[i], 14,
 					   170);
 	}
-	int by = top + PL_ROWS * pitch + 4;
 	if(page_count() > 1) {
+		/* in the row of the sixth player */
+		int ay = top + (PL_ROWS - 1) * pitch;
 		snprintf(page_label, sizeof(page_label), "%d/%d", page + 1,
 				 page_count());
-		gutil_button(x0, by, 60, bh, "<", pl_select, ARG_PREV, 0, PL_ROWS);
-		gutil_text(x0 + 70, by + 10, page_label, 14, true);
-		gutil_button(x0 + 130, by, 60, bh, ">", pl_select, ARG_NEXT, 1,
-					 PL_ROWS);
-		by += bh + 8;
+		gutil_button(x0, ay, 60, bh, "<", pl_select, ARG_PREV, 0, PL_ROWS - 1);
+		gutil_text(x0 + 70, ay + 10, page_label, 14, true);
+		gutil_button(x0 + 130, ay, 60, bh, ">", pl_select, ARG_NEXT, 1,
+					 PL_ROWS - 1);
 	}
+	int by = top + PL_ROWS * pitch + 4;
 	gutil_button(x0, by, 440, bh, "Sync all local players (recommended)",
 				 pl_select, ARG_SYNC_ALL, 0, PL_ROWS + 1);
 	gutil_button(x0, by + bh + 8, 210, bh, "+ New player", pl_select, ARG_NEW,
