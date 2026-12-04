@@ -53,6 +53,7 @@
 static int slot;        /* the slot that picks now */
 static int page;
 static bool returning;  /* back from the new player screen: keep the slot */
+static bool picks_changed; /* a slot got another player: save the settings */
 static int requested = ARG_NONE;
 
 /* players offered to the current slot (the earlier slots' picks are out) */
@@ -92,6 +93,9 @@ static void collect(void) {
 }
 
 static void pick(const struct player_entry* p) {
+	if(strcmp(gstate.settings.profile_id[slot], p->id)
+	   || strcmp(gstate.settings.profile_name[slot], p->name))
+		picks_changed = true;
 	snprintf(gstate.settings.profile_id[slot],
 			 sizeof(gstate.settings.profile_id[slot]), "%s", p->id);
 	snprintf(gstate.settings.profile_name[slot],
@@ -100,8 +104,11 @@ static void pick(const struct player_entry* p) {
 	page = 0;
 	if(slot < slot_count())
 		return;
-	/* everybody knows who they are: on to the worlds */
-	config_save_settings(&gstate.config_user);
+	/* everybody knows who they are: on to the worlds (the settings are
+	 * written only when a pick changed - the SD card is slow) */
+	if(picks_changed)
+		config_save_settings(&gstate.config_user);
+	picks_changed = false;
 	slot = 0;
 	menu_screen_set(gstate.multiplayer_join ? &screen_network_worlds
 											: &screen_select_world);

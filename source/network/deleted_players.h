@@ -31,9 +31,11 @@
 
 #include <stdbool.h>
 
+#include "../item/inventory.h"
 #include "lobby_proto.h"
 
 #define DELETED_PENDING_FILE "pending_chests.txt"
+#define MAX_CHEST_ITEMS 54 /* a double chest */
 
 enum deleted_action {
 	DELETED_KEEP,      /* alive, unknown or not deleted: leave it */
@@ -60,5 +62,12 @@ enum deleted_action deleted_players_decide(bool live_here,
 bool deleted_players_apply(const char* world_dir, int count,
 						   const char ids[][LOBBY_ID_LEN + 1],
 						   const enum deleted_action* actions);
+
+/* the stacks for the chest of a deleted player: its inventory (without the
+ * crafting output, which is only a preview) and the item on its cursor;
+ * returns how many went into out */
+int deleted_players_chest_items(const struct item_data inventory[INVENTORY_SIZE],
+								struct item_data picked, struct item_data* out,
+								int max);
 
 #endif

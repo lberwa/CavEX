@@ -20,6 +20,13 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <direct.h>
+#define LEGACY_MKDIR(path) _mkdir(path)
+#else
+#define LEGACY_MKDIR(path) mkdir(path, 0755)
+#endif
 
 #include "legacy_players.h"
 #include "level_archive.h"
@@ -205,4 +212,21 @@ bool legacy_players_assign(const char* world_dir,
 	if(!left)
 		mark(world_dir, DONE_MARK);
 	return true;
+}
+
+void legacy_players_mark_new(const char* world_dir) {
+	char dir[600];
+	snprintf(dir, sizeof(dir), "%s/players", world_dir);
+	LEGACY_MKDIR(dir); /* fails quietly when it is there already */
+	mark(world_dir, DONE_MARK);
+}
+
+bool legacy_players_level_dat_free(const char* world_dir) {
+	if(marked(world_dir, DONE_MARK)
+	   || marked(world_dir, taken_mark[LEGACY_PLAYER1]))
+		return true;
+	/* no release player 1 in it at all */
+	bool present[LEGACY_SOURCES];
+	legacy_players_pending(world_dir, present);
+	return !present[LEGACY_PLAYER1];
 }

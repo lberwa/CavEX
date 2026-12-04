@@ -212,6 +212,36 @@ static void test_world_without_old_data(void) {
 	remove_world();
 }
 
+/* a world made by this version has a Player in level.dat too: it must not
+ * look like a release world */
+static void test_new_world_not_legacy(void) {
+	make_release_world(false);
+	legacy_players_mark_new(world);
+	bool present[LEGACY_SOURCES];
+	CHECK(!legacy_players_pending(world, present),
+		  "a new world is no release world");
+	CHECK(legacy_players_level_dat_free(world),
+		  "and its level.dat player may be written");
+	remove_world();
+}
+
+/* the release's player 1 in level.dat is not overwritten before it was
+ * taken over */
+static void test_level_dat_kept_until_taken(void) {
+	make_release_world(true);
+	CHECK(!legacy_players_level_dat_free(world),
+		  "release world: level.dat player is kept");
+	const char* keys[LEGACY_SOURCES] = {"", "p_aaaaaaaaaaaaaaa2"};
+	legacy_players_assign(world, keys);
+	CHECK(!legacy_players_level_dat_free(world),
+		  "still kept while player 1 is unassigned");
+	const char* keys1[LEGACY_SOURCES] = {"p_aaaaaaaaaaaaaaa1", ""};
+	legacy_players_assign(world, keys1);
+	CHECK(legacy_players_level_dat_free(world),
+		  "free once player 1 is taken over");
+	remove_world();
+}
+
 int main(int argc, char** argv) {
 	if(argc > 1)
 		template_path = argv[1];
@@ -220,6 +250,8 @@ int main(int argc, char** argv) {
 	test_leave_one_unassigned();
 	test_no_overwrite();
 	test_world_without_old_data();
+	test_new_world_not_legacy();
+	test_level_dat_kept_until_taken();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }

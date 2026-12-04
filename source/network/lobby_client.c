@@ -627,13 +627,17 @@ static void handle_event(struct lobby_event* e) {
 			if(deleted_state == 1)
 				deleted_state = -1;
 			break;
-		case EV_ACCOUNTS:
+		case EV_ACCOUNTS: {
+			/* the list comes on every connect: write the config (SD card on
+			 * the Wii) only when it really changed */
+			bool changed = memcmp(&accounts, e->accounts, sizeof(accounts)) != 0;
 			accounts = *e->accounts;
 			accounts_loaded = true;
-			accounts_store();
+			if(changed)
+				accounts_store();
 			players_accounts_changed(&accounts);
 			version++;
-			break;
+		} break;
 		case EV_PLAYER_RESULT:
 			/* this console decoupled the player: it stays here as a local
 			 * one (the answer comes before the new account list) */

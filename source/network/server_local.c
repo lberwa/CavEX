@@ -48,6 +48,7 @@
 #include "server_out.h"
 #include "net_host.h"
 #include "deleted_players.h"
+#include "legacy_players.h"
 #include "player_save.h"
 #include "../block/block_chest.h"
 #include "protocol.h"
@@ -238,11 +239,9 @@ static void server_local_load_pending_chests(struct server_local* s) {
 		c->x = (int)floor(p.x);
 		c->y = (int)floor(p.y - 1.62 + 0.01);
 		c->z = (int)floor(p.z);
-		c->item_count = 0;
-		for(int i = 0; i < INVENTORY_SIZE && c->item_count < MAX_CHEST_SLOTS;
-			i++)
-			if(items[i].id > 0 && items[i].count > 0)
-				c->items[c->item_count++] = items[i];
+		c->placed = false;
+		c->item_count = deleted_players_chest_items(
+			items, p.inventory.picked_item, c->items, MAX_CHEST_SLOTS);
 	}
 	fclose(f);
 	if(dropped)
@@ -293,10 +292,20 @@ static bool find_chest_spot(struct server_world* w, int x, int y, int z,
 	return false;
 }
 
+/* the world was saved with the placed chests: only now their players'
+ * saves and lines go (a crash before that places them again) */
+static void server_local_finish_placed_chests(struct server_local* s) {
+	for(int i = 0; i < s->pending_chest_count; i++)
+		if(s->pending_chests[i].placed)
+			pending_chest_finish(s, i--);
+}
+
 /* place the chests whose area is loaded now */
 static void server_local_place_pending_chests(struct server_local* s) {
 	for(int i = 0; i < s->pending_chest_count; i++) {
 		struct pending_chest* c = s->pending_chests + i;
+		if(c->placed)
+			continue;
 		if(c->item_count == 0) {
 			pending_chest_finish(s, i--); /* nothing to keep */
 			continue;
@@ -332,7 +341,7 @@ static void server_local_place_pending_chests(struct server_local* s) {
 										  .type = BLOCK_CHEST,
 										  .metadata = CHEST_DOUBLE_RIGHT,
 									  });
-		pending_chest_finish(s, i--);
+		c->placed = true;
 	}
 }
 
@@ -3075,8 +3084,9 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			});
 
 			/* level.dat keeps player 1 like before (older versions and
-			 * tools read it); the players themselves are saved by id */
-			{
+			 * tools read it); the players themselves are saved by id. A
+			 * release's player 1 still waiting to be assigned is kept. */
+			if(legacy_players_level_dat_free(string_get_cstr(s->level_name))) {
 				struct server_player* p0 = s->players[0];
 				level_archive_write_player(
 					&s->level, (vec3) {p0->x, p0->y, p0->z},
@@ -3118,6 +3128,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			server_world_destroy(&s->worlds[1]);
 			s->world_initialized = false;
 			level_archive_destroy(&s->level);
+			server_local_finish_placed_chests(s);
 
 			// In splitscreen, a single "save/unload world" must stop *all*
 			// server players, otherwise the server tick continues and touches
@@ -3442,6 +3453,10 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			s->find_spawn = call->payload.load_world.find_spawn;
 			memcpy(s->local_keys, call->payload.load_world.player_keys,
 				   sizeof(s->local_keys));
+			/* a world made by this version is no release world, even though
+			 * its level.dat has a Player */
+			if(s->find_spawn)
+				legacy_players_mark_new(string_get_cstr(s->level_name));
 #ifdef SRPC_LOAD_WORLD_DEBUG
 			CAVEX_DEBUG_PRINTF("[DEBUG server_local SRPC_LOAD_WORLD] name='%s'\n", string_get_cstr(s->level_name));
 #endif

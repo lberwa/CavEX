@@ -104,3 +104,19 @@ bool deleted_players_apply(const char* world_dir, int count,
 	}
 	return ok;
 }
+
+static bool is_stack(struct item_data it) {
+	return it.id > 0 && it.count > 0;
+}
+
+int deleted_players_chest_items(const struct item_data inventory[INVENTORY_SIZE],
+								struct item_data picked, struct item_data* out,
+								int max) {
+	int n = 0;
+	for(int i = 0; i < INVENTORY_SIZE && n < max; i++)
+		if(i != INVENTORY_SLOT_OUTPUT && is_stack(inventory[i]))
+			out[n++] = inventory[i];
+	if(n < max && is_stack(picked))
+		out[n++] = picked;
+	return n;
+}

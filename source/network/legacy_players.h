@@ -66,5 +66,11 @@ bool legacy_players_pending(const char* world_dir,
  * changes nothing) if one of the targets exists already. */
 bool legacy_players_assign(const char* world_dir,
 						   const char* keys[LEGACY_SOURCES]);
+/* a world made by this version: never a release world (its level.dat has
+ * a Player too) */
+void legacy_players_mark_new(const char* world_dir);
+/* may the world server write the level.dat Player? Not while a release's
+ * player 1 there is still waiting to be taken over. */
+bool legacy_players_level_dat_free(const char* world_dir);
 
 #endif

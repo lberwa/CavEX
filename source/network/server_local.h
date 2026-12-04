@@ -114,6 +114,8 @@ struct pending_chest {
 	int x, y, z; /* feet */
 	struct item_data items[MAX_CHEST_SLOTS];
 	int item_count;
+	/* the chest stands; the save goes once the world is saved with it */
+	bool placed;
 };
 
 struct fluid_change {

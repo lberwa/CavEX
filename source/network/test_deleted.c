@@ -138,9 +138,34 @@ static void test_scan_and_apply(void) {
 		printf("could not remove %s\n", world);
 }
 
+/* what goes into the chest: the inventory without the crafting output (a
+ * preview, not an item) plus the item held on the cursor */
+static void test_chest_items(void) {
+	struct item_data inv[INVENTORY_SIZE];
+	memset(inv, 0, sizeof(inv));
+	inv[INVENTORY_SLOT_OUTPUT] = (struct item_data) {.id = 58, .count = 1};
+	inv[INVENTORY_SLOT_CRAFTING] = (struct item_data) {.id = 5, .count = 4};
+	inv[INVENTORY_SLOT_HOTBAR] = (struct item_data) {.id = 3, .count = 10};
+	struct item_data picked = {.id = 4, .count = 2};
+	struct item_data out[MAX_CHEST_ITEMS];
+	int n = deleted_players_chest_items(inv, picked, out, MAX_CHEST_ITEMS);
+	bool output = false, crafting = false, hotbar = false, cursor = false;
+	for(int i = 0; i < n; i++) {
+		output = output || out[i].id == 58;
+		crafting = crafting || (out[i].id == 5 && out[i].count == 4);
+		hotbar = hotbar || (out[i].id == 3 && out[i].count == 10);
+		cursor = cursor || (out[i].id == 4 && out[i].count == 2);
+	}
+	CHECK(n == 3, "three stacks (%d)", n);
+	CHECK(!output, "the crafting output is no item");
+	CHECK(crafting && hotbar, "crafting grid and hotbar items go in");
+	CHECK(cursor, "the item on the cursor goes in");
+}
+
 int main(void) {
 	test_decide();
 	test_scan_and_apply();
+	test_chest_items();
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
 }
