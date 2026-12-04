@@ -54,6 +54,7 @@ enum np_state {
 #define ARG_ACCOUNT 100 /* + account index */
 
 static enum np_state state;
+static int np_player; /* whose controller makes the player */
 static struct screen* back_screen;
 static void (*done_cb)(const char* id);
 static char name[LOBBY_NAME_LEN + 1];
@@ -78,10 +79,13 @@ static void finish(const char* id) {
 
 static void open_keyboard(void) {
 	state = NP_TYPING;
-	screen_keyboard_open(name, sizeof(name), "New player", &screen_new_player);
+	screen_keyboard_open_menu_for(np_player, name, sizeof(name), "New player",
+								  &screen_new_player);
 }
 
-void screen_new_player_open(struct screen* back, void (*done)(const char* id)) {
+void screen_new_player_open(int player, struct screen* back,
+							void (*done)(const char* id)) {
+	np_player = player;
 	back_screen = back;
 	done_cb = done;
 	name[0] = 0;
@@ -193,7 +197,7 @@ static void screen_new_player_update(struct screen* s, float dt) {
 		poll_lobby();
 		return;
 	}
-	if(requested == ARG_NONE && input_pressed(IB_BACK, 0))
+	if(requested == ARG_NONE && input_pressed(IB_BACK, np_player))
 		requested = ARG_CANCEL;
 	if(requested == ARG_NONE)
 		return;
@@ -214,13 +218,13 @@ static void screen_new_player_render2D(struct screen* s, int width, int height) 
 	gutil_bg_panorama();
 
 	float px, py, pa;
-	bool ptr = screen_pointer_local(0, width, height, &px, &py, &pa);
+	bool ptr = screen_pointer_local(np_player, width, height, &px, &py, &pa);
 	float ptr_x = px, ptr_y = py;
 
 	int vw, vh;
 	gutil_fit_begin(width, height, NP_DESIGN_W, NP_DESIGN_H, &vw, &vh);
 	gutil_fit_pointer(&px, &py);
-	gutil_button_reset(0, ptr, px, py);
+	gutil_button_reset(np_player, ptr, px, py);
 
 	char title[64];
 	snprintf(title, sizeof(title), "New player: %s", name);

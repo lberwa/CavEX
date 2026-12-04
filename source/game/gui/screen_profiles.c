@@ -133,7 +133,8 @@ static void screen_profiles_reset(struct screen* s, int width, int height) {
 }
 
 static void screen_profiles_update(struct screen* s, float dt) {
-	if(requested == ARG_NONE && input_pressed(IB_BACK, 0))
+	/* every slot picks with its own controller */
+	if(requested == ARG_NONE && input_pressed(IB_BACK, slot))
 		requested = ARG_BACK;
 	if(requested == ARG_NONE)
 		return;
@@ -152,7 +153,7 @@ static void screen_profiles_update(struct screen* s, float dt) {
 		}
 	} else if(r == ARG_NEW) {
 		returning = true;
-		screen_new_player_open(&screen_profiles, new_player_done);
+		screen_new_player_open(slot, &screen_profiles, new_player_done);
 	} else if(r == ARG_MANAGE) {
 		returning = true;
 		screen_manage_players_open(&screen_profiles);
@@ -171,13 +172,13 @@ static void screen_profiles_render2D(struct screen* s, int width, int height) {
 	gutil_bg_panorama();
 
 	float px, py, pa;
-	bool ptr = screen_pointer_local(0, width, height, &px, &py, &pa);
+	bool ptr = screen_pointer_local(slot, width, height, &px, &py, &pa);
 	float ptr_x = px, ptr_y = py;
 
 	int vw, vh;
 	gutil_fit_begin(width, height, PR_DESIGN_W, PR_DESIGN_H, &vw, &vh);
 	gutil_fit_pointer(&px, &py);
-	gutil_button_reset(0, ptr, px, py);
+	gutil_button_reset(slot, ptr, px, py);
 
 	collect();
 	snprintf(title, sizeof(title), "Player %d - who are you?", slot + 1);

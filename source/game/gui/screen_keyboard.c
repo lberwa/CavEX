@@ -97,6 +97,9 @@ struct keyboard_player_state {
 	 * Menue-Screen, z.B. "Neue Welt"); false: im Spiel ueber die pro-Spieler-
 	 * Screens (gstate.player_screens, current_screen == screen_ingame). */
 	bool menu_mode;
+	/* whose controller types (in a menu not always the active player's:
+	 * "Who is playing?" lets every slot type its own name) */
+	int input_player;
 	float ptr_x, ptr_y, ptr_angle;
 	float last_ptr_x, last_ptr_y;
 	int hover;
@@ -384,6 +387,7 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 	(void)s;
 	kb_blink += dt;
 	int player = gstate_active_player();
+	int in_player = kb_menu ? KB_STATE.input_player : player;
 
 	/* lay out with the size render2D drew with (the logical GUI size can
 	 * differ, e.g. in a stretched window, and then the pointer hit keys far
@@ -398,7 +402,7 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 	kb_scale = kb_choose_scale(view_w, view_h);
 	kb_layout(view_w, view_h, kb_scale);
 
-	if(input_pressed(IB_BACK, player)) {
+	if(input_pressed(IB_BACK, in_player)) {
 		sound_play(pcm_click);
 		kb_close(player);
 		return;
@@ -407,7 +411,7 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 	/* pointer: find the hovered key. A real mouse movement (not tiny jitter)
 	 * switches back to pointer mode; otherwise the current mode is kept, so the
 	 * D-pad selection is never glued to where the mouse happens to rest. */
-	kb_ptr_available = screen_pointer_local(player, view_w, view_h, &kb_ptr_x,
+	kb_ptr_available = screen_pointer_local(in_player, view_w, view_h, &kb_ptr_x,
 											&kb_ptr_y, &kb_ptr_angle);
 	kb_hover = -1;
 	if(kb_ptr_available) {
@@ -429,10 +433,10 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 	/* D-pad navigation: a direction press enters (and keeps) D-pad mode and
 	 * stays active until the mouse is actually moved. Works with the mouse on
 	 * screen, so you never have to move the cursor out of the window. */
-	bool left = input_pressed(IB_GUI_LEFT, player);
-	bool right = input_pressed(IB_GUI_RIGHT, player);
-	bool up = input_pressed(IB_GUI_UP, player);
-	bool down = input_pressed(IB_GUI_DOWN, player);
+	bool left = input_pressed(IB_GUI_LEFT, in_player);
+	bool right = input_pressed(IB_GUI_RIGHT, in_player);
+	bool up = input_pressed(IB_GUI_UP, in_player);
+	bool down = input_pressed(IB_GUI_DOWN, in_player);
 	if(left || right || up || down) {
 		if(!kb_dpad_active) {
 			/* start navigating from the key under the cursor, if any */
@@ -473,7 +477,7 @@ static void screen_keyboard_update(struct screen* s, float dt) {
 		}
 	}
 
-	if(input_pressed(IB_GUI_CLICK, player)) {
+	if(input_pressed(IB_GUI_CLICK, in_player)) {
 		if(kb_dpad_active) {
 			/* D-pad mode: press the selected key (text field has no action) */
 			if(kb_sel_row >= 0)
@@ -631,6 +635,7 @@ void screen_keyboard_open_player(int player, char* target, size_t max_len,
 	kb_hover = -1;
 
 	kb_menu = (gstate.current_screen != &screen_ingame);
+	KB_STATE.input_player = player;
 	if(kb_menu)
 		screen_set(&screen_keyboard);
 	else
@@ -645,6 +650,14 @@ void screen_keyboard_open(char* target, size_t max_len, const char* title,
 						  struct screen* on_done) {
 	screen_keyboard_open_player(gstate_active_player(), target, max_len, title,
 								on_done);
+}
+
+void screen_keyboard_open_menu_for(int input_player, char* target,
+								   size_t max_len, const char* title,
+								   struct screen* on_done) {
+	screen_keyboard_open(target, max_len, title, on_done);
+	if(input_player >= 0 && input_player < 4)
+		KB_STATE.input_player = input_player;
 }
 
 struct screen screen_keyboard = {

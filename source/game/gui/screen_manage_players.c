@@ -434,7 +434,8 @@ static void screen_manage_players_update(struct screen* s, float dt) {
 	switch(state) {
 		case PL_LIST:
 			if(r == ARG_NEW) {
-				screen_new_player_open(&screen_manage_players, new_player_done);
+				screen_new_player_open(0, &screen_manage_players,
+									   new_player_done);
 			} else if(r == ARG_SYNC_ALL) {
 				if(!online()) {
 					show_message("No connection to the lobby");

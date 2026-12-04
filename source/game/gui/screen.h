@@ -54,9 +54,11 @@ void screen_manage_players_open(struct screen* back);
 /* the same, moving every local player into the account at once */
 void screen_manage_players_sync_all(struct screen* back,
 									const char* account_id);
-/* make a new player (keyboard, then account or local); afterwards back to
- * `back` and done(id), done(NULL) if cancelled */
-void screen_new_player_open(struct screen* back, void (*done)(const char* id));
+/* make a new player (keyboard, then account or local), operated with the
+ * controller of `player`; afterwards back to `back` and done(id),
+ * done(NULL) if cancelled */
+void screen_new_player_open(int player, struct screen* back,
+							void (*done)(const char* id));
 /* a release world has old player data: ask who it belongs to, then call
  * on_done(true), or on_done(false) on cancel */
 void screen_assign_players_open(const char* world_dir, const char* title,
@@ -96,6 +98,10 @@ void screen_keyboard_open(char* target, size_t max_len, const char* title,
 						  struct screen* on_done);
 void screen_keyboard_open_player(int player, char* target, size_t max_len,
 								 const char* title, struct screen* on_done);
+/* the same from a menu, typed with the controller of input_player */
+void screen_keyboard_open_menu_for(int input_player, char* target,
+								   size_t max_len, const char* title,
+								   struct screen* on_done);
 
 void screen_set(struct screen* s);
 void menu_screen_set(struct screen* s);
