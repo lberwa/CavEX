@@ -905,6 +905,10 @@ void lobby_client_link_start(void) {
 	queue(new_cmd(CMD_LINK_START));
 }
 
+void lobby_client_link_cancel(void) {
+	link_code[0] = 0;
+}
+
 const char* lobby_client_link_code(int* seconds_left) {
 	if(seconds_left)
 		*seconds_left = link_code[0]

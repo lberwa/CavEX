@@ -77,6 +77,8 @@ bool lobby_client_take_notice(char* out, size_t size);
 void lobby_client_link_start(void);
 /* the code to show, "" if none (or expired); seconds_left may be NULL */
 const char* lobby_client_link_code(int* seconds_left);
+/* stop showing the code (it simply expires in the lobby) */
+void lobby_client_link_cancel(void);
 void lobby_client_unlink(const char* account_id);
 
 /* join a friend's world through the relay: ask the lobby for a session,

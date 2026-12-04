@@ -105,6 +105,9 @@ static void screen_accounts_reset(struct screen* s, int width, int height) {
 	confirm_unlink[0] = 0;
 	offer_id[0] = 0;
 	remember_accounts();
+	/* opening the screen shows the list; a code from an earlier visit is
+	 * not shown again */
+	lobby_client_link_cancel();
 }
 
 static void screen_accounts_update(struct screen* s, float dt) {
@@ -132,7 +135,12 @@ static void screen_accounts_update(struct screen* s, float dt) {
 			return;
 		}
 		if(r == ARG_BACK) {
-			screen_set(&screen_msettings);
+			/* from the code back to the list, from the list back to the
+			 * settings */
+			if(lobby_client_link_code(NULL)[0])
+				lobby_client_link_cancel();
+			else
+				screen_set(&screen_msettings);
 			return;
 		} else if(r == ARG_LINK) {
 			if(lobby_client_state() != LOBBYC_ONLINE)
