@@ -3940,6 +3940,10 @@
       "source/network/test_tls.c"
     ],
     [
+      "source/network/test_certs.h",
+      "source/network/test_certs.h"
+    ],
+    [
       "source/lobby/lobby_server.c",
       "source/lobby/lobby_server.c"
     ],

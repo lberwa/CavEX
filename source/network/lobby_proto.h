@@ -45,7 +45,7 @@
 #define LOBBY_LINK_URL "https://cavexplorer.duckdns.org/link/"
 #define LOBBY_LINK_HINT "cavexplorer.duckdns.org/link"
 #define LOBBY_DEFAULT_PORT 25580
-#define LOBBY_PROTO_VERSION 3
+#define LOBBY_PROTO_VERSION 4 /* 4: TLS */
 #define LOBBY_MAX_LIST 256       /* friends shown to one player */
 #define LOBBY_ID_LEN 16          /* console, account and player ids: hex */
 #define LOBBY_NAME_LEN 16        /* player name */

@@ -49,6 +49,8 @@ int nsock_connect(const char* host, uint16_t port);
  * hard error) */
 int nsock_send(int fd, const void* data, size_t len);
 int nsock_recv(int fd, void* data, size_t len);
+/* like nsock_recv, but the bytes stay in the socket for the next read */
+int nsock_peek(int fd, void* data, size_t len);
 
 /* wait until one of fds is readable (or writable for fds marked in
  * want_write); timeout in ms, returns false on poll error */

@@ -23,8 +23,9 @@
 /* The lobby service: devices, accounts with players, account friendships,
  * device linking by code, presence, host announcements and the relay
  * between a host and its friends. Single threaded (poll), data persisted
- * as JSON. Accounts, players and friendships are made through the admin
- * port (127.0.0.1 only), which the web site uses. */
+ * as JSON. Devices and relay ends connect with TLS. Accounts, players and
+ * friendships are made through the admin port (127.0.0.1 only, plain
+ * text), which the web site uses. */
 
 #include <signal.h>
 #include <stdbool.h>
@@ -37,10 +38,16 @@ struct lobby_config {
 	const char* data_file; /* devices, accounts, players, friendships */
 	bool quiet;            /* no log output (tests) */
 	uint16_t admin_port;   /* JSON line commands on 127.0.0.1, 0 = none */
+	/* TLS certificate chain and key (PEM); reloaded when they change */
+	const char* cert_file;
+	const char* key_file;
 };
 
 /* runs until *stop becomes non-zero; returns 0, or 1 if a port cannot be
  * opened */
 int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop);
+/* load the certificate files again on the next loop (safe in a signal
+ * handler: SIGHUP after a renewal) */
+void lobby_reload_certificate(void);
 
 #endif

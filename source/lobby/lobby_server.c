@@ -33,6 +33,7 @@
 #include "../network/lobby_proto.h"
 #include "../network/net_conn.h"
 #include "../network/net_socket.h"
+#include "../network/net_tls.h"
 #include "../network/protocol.h"
 #include "../parson/parson.h"
 #include "lobby_server.h"
@@ -42,6 +43,8 @@
 #define SESSION_TIMEOUT_MS 20000u /* both relay ends must attach by then */
 #define LINK_CODE_VALID_S 600     /* a link code lives 10 minutes */
 #define RELAY_MAX_PENDING (1024u * 1024u)
+#define CERT_CHECK_MS 60000u /* look for a renewed certificate once a minute */
+#define TLS_HANDSHAKE_BYTE 0x16
 
 /* ------------------------------------------------------------ data model */
 
@@ -89,6 +92,8 @@ enum conn_kind {
 
 struct lconn {
 	struct net_conn c;
+	/* the first byte decided between TLS and an old game in plain text */
+	bool tls_decided;
 	enum conn_kind kind;
 	int device;
 	char addr[32];
@@ -135,6 +140,8 @@ static struct session* sessions;
 static int session_count, session_cap;
 
 static const struct lobby_config* config;
+static struct net_tls_server* tls_server;
+static volatile sig_atomic_t reload_requested;
 static uint32_t t0_sec;
 
 static uint32_t now_ms(void) {
@@ -923,6 +930,27 @@ static void handle_attach(struct lconn* lc, struct wire_reader* r) {
 }
 
 /* returns false if the connection must be dropped */
+/* Every connection starts with TLS; an old game (protocol 3 and older)
+ * talks plain text right away and gets a plain answer it can show. */
+static bool decide_tls(struct lconn* lc) {
+	uint8_t first;
+	int n = nsock_peek(lc->c.fd, &first, 1);
+	if(n == NSOCK_WOULD_BLOCK)
+		return true;
+	if(n == NSOCK_CLOSED)
+		return false;
+	lc->tls_decided = true;
+	if(first != TLS_HANDSHAKE_BYTE) {
+		/* the next pump reads its login away and sends this before the
+		 * close (unread data would reset the connection first) */
+		send_text(lc, LMSG_LOGIN_FAIL, "Please update CavEX");
+		lobby_log("%s: old game without TLS", lc->addr);
+		return false;
+	}
+	lc->c.tls = net_tls_accept(tls_server, lc->c.fd);
+	return lc->c.tls != NULL;
+}
+
 static bool handle_frames(struct lconn* lc) {
 	uint8_t type;
 	struct wire_reader r;
@@ -1735,6 +1763,9 @@ static void drop_conn(int index) {
 		lobby_log("device %s offline", devices[lc->device].id);
 		notify_conn_players(lc);
 	}
+	const char* tls_error = net_conn_tls_error(&lc->c);
+	if(tls_error[0] && !net_tls_plaintext(lc->c.tls))
+		lobby_log("%s: %s", lc->addr, tls_error);
 	if(lc->peer) {
 		lc->peer->peer = NULL;
 		lc->peer->dead = true; /* the other end of the relay goes too */
@@ -1750,6 +1781,17 @@ static void drop_conn(int index) {
 	conns[index] = conns[--conn_count];
 }
 
+void lobby_reload_certificate(void) {
+	reload_requested = 1;
+}
+
+static void check_certificate(bool force) {
+	if(net_tls_server_reload(tls_server, force))
+		lobby_log("certificate loaded from %s", config->cert_file);
+	else if(force)
+		lobby_log("certificate not reloaded: %s", net_tls_last_error());
+}
+
 int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	config = cfg;
 	struct timespec ts;
@@ -1760,12 +1802,31 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	device_count = account_count = player_count = friendship_count = 0;
 	tombstone_count = 0;
 	code_count = conn_count = session_count = 0;
+	if(!net_tls_init()) {
+		fprintf(stderr, "lobby: TLS unusable: %s\n", net_tls_last_error());
+		return 1;
+	}
+	char tls_err[128];
+	tls_server = net_tls_server_load(cfg->cert_file ? cfg->cert_file : "",
+									 cfg->key_file ? cfg->key_file : "",
+									 tls_err, sizeof(tls_err));
+	if(!tls_server) {
+		fprintf(stderr, "lobby: no certificate (%s, %s): %s\n",
+				cfg->cert_file ? cfg->cert_file : "-",
+				cfg->key_file ? cfg->key_file : "-", tls_err);
+		return 1;
+	}
+	reload_requested = 0;
+	uint32_t cert_checked = now_ms();
+
 	data_load();
 
 	int lfd = nsock_listen(cfg->port);
 	if(lfd < 0) {
 		fprintf(stderr, "lobby: cannot listen on port %u: %s\n", cfg->port,
 				nsock_last_error());
+		net_tls_server_free(tls_server);
+		tls_server = NULL;
 		return 1;
 	}
 	lobby_log("listening on port %u", cfg->port);
@@ -1781,6 +1842,8 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 			fprintf(stderr, "lobby: cannot open admin port %u\n",
 					cfg->admin_port);
 			nsock_close(lfd);
+			net_tls_server_free(tls_server);
+			tls_server = NULL;
 			return 1;
 		}
 		lobby_log("admin port %u on 127.0.0.1", cfg->admin_port);
@@ -1788,6 +1851,15 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 
 	while(!*stop) {
 		uint32_t now = now_ms();
+
+		if(reload_requested) {
+			reload_requested = 0;
+			check_certificate(true);
+			cert_checked = now;
+		} else if(now - cert_checked >= CERT_CHECK_MS) {
+			check_certificate(false);
+			cert_checked = now;
+		}
 
 		char addr[32];
 		int fd;
@@ -1811,7 +1883,11 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 
 		for(int i = 0; i < conn_count; i++) {
 			struct lconn* lc = conns[i];
-			bool alive = !lc->dead && net_conn_pump(&lc->c, now);
+			bool alive = !lc->dead;
+			if(alive && !lc->tls_decided)
+				alive = decide_tls(lc);
+			if(alive && lc->tls_decided)
+				alive = net_conn_pump(&lc->c, now);
 			if(alive)
 				alive = handle_frames(lc);
 			if(alive && lc->kind == CONN_NEW
@@ -1886,6 +1962,8 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 	free(fds);
 	free(ww);
 	nsock_close(lfd);
+	net_tls_server_free(tls_server);
+	tls_server = NULL;
 	data_save();
 	free(devices);
 	free(accounts);

@@ -203,10 +203,10 @@ int nsock_send(int fd, const void* data, size_t len) {
 	return NSOCK_CLOSED;
 }
 
-int nsock_recv(int fd, void* data, size_t len) {
+static int nsock_recv_flags(int fd, void* data, size_t len, int flags) {
 	if(len == 0)
 		return NSOCK_WOULD_BLOCK;
-	ssize_t n = recv(fd, data, len, 0);
+	ssize_t n = recv(fd, data, len, flags);
 	if(n > 0)
 		return (int)n;
 	if(n < 0 && nsock_would_block())
@@ -216,6 +216,14 @@ int nsock_recv(int fd, void* data, size_t len) {
 	else /* 0 = orderly shutdown by the peer */
 		snprintf(last_error, sizeof(last_error), "closed by the other side");
 	return NSOCK_CLOSED;
+}
+
+int nsock_recv(int fd, void* data, size_t len) {
+	return nsock_recv_flags(fd, data, len, 0);
+}
+
+int nsock_peek(int fd, void* data, size_t len) {
+	return nsock_recv_flags(fd, data, len, MSG_PEEK);
 }
 
 bool nsock_wait(const int* fds, const bool* want_write, int count,

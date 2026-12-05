@@ -21,7 +21,9 @@
  * (JSON answers), two devices link accounts by code, activate players, see
  * each other online and hosting (also through the admin port), join
  * through the relay (data both ways), a stranger is refused, rename and
- * delete of players, unlink, wrong secret, and a restart (persistence). */
+ * delete of players, unlink, wrong secret, and a restart (persistence).
+ * Everything goes over TLS with a test CA; an old game in plain text is
+ * told to update. */
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -37,13 +39,18 @@
 #include "../network/lobby_proto.h"
 #include "../network/net_conn.h"
 #include "../network/net_socket.h"
+#include "../network/net_tls.h"
 #include "../network/protocol.h"
 #include "../parson/parson.h"
+#include "../network/test_certs.h"
 #include "lobby_server.h"
 
 #define PORT 25591
 #define ADMIN_PORT 25592
 #define DATA "test_lobby.json"
+#define CA_FILE "test_lobby_ca.pem"
+#define CERT_FILE "test_lobby_cert.pem"
+#define KEY_FILE "test_lobby_key.pem"
 
 static int failures = 0, checks = 0;
 #define CHECK(cond, ...)                                                       \
@@ -74,7 +81,9 @@ static void* lobby_main(void* arg) {
 	struct lobby_config cfg = {.port = PORT,
 							   .data_file = DATA,
 							   .quiet = !getenv("LOBBY_VERBOSE"),
-							   .admin_port = ADMIN_PORT};
+							   .admin_port = ADMIN_PORT,
+							   .cert_file = CERT_FILE,
+							   .key_file = KEY_FILE};
 	lobby_run(&cfg, &lobby_stop);
 	return NULL;
 }
@@ -154,6 +163,7 @@ struct device {
 	char join_fail[96];
 	uint32_t session;
 	bool got_session, got_relay_open, login_ok, login_fail;
+	char login_fail_text[96];
 	/* order of arrival: frame counter when the last result / account list
 	 * came in */
 	int frames, result_frame, accounts_frame;
@@ -175,6 +185,7 @@ static bool dev_open(struct device* k, const char* id, const char* secret) {
 	if(fd < 0)
 		return false;
 	net_conn_init(&k->c, fd, now_ms());
+	k->c.tls = net_tls_client(fd, "localhost");
 	size_t f = net_conn_begin(&k->c, (enum proto_msg)LMSG_LOGIN);
 	lobby_write_login(&k->c.out, id, secret);
 	net_conn_end(&k->c, f);
@@ -197,7 +208,11 @@ static void dev_run(struct device* k, uint32_t ms) {
 				k->accounts_frame = k->frames;
 			switch(type) {
 				case LMSG_LOGIN_OK: k->login_ok = true; break;
-				case LMSG_LOGIN_FAIL: k->login_fail = true; break;
+				case LMSG_LOGIN_FAIL:
+					k->login_fail = true;
+					lobby_read_text(&r, k->login_fail_text,
+									sizeof(k->login_fail_text));
+					break;
 				case LMSG_ACCOUNTS:
 					k->got_accounts = lobby_read_accounts(&r, &k->accounts);
 					break;
@@ -356,11 +371,20 @@ static bool relay_open(struct net_conn* c, uint32_t session,
 	if(fd < 0)
 		return false;
 	net_conn_init(c, fd, now_ms());
+	c->tls = net_tls_client(fd, "localhost");
 	c->keepalive = false; /* raw stream: no PING frames from us */
 	size_t f = net_conn_begin(c, (enum proto_msg)LMSG_RELAY_ATTACH);
 	lobby_write_attach(&c->out, session, role, id, secret);
 	net_conn_end(c, f);
 	return true;
+}
+
+static void write_file(const char* path, const char* text) {
+	FILE* f = fopen(path, "wb");
+	if(f) {
+		fputs(text, f);
+		fclose(f);
+	}
 }
 
 static size_t relay_collect(struct net_conn* c, uint8_t* out, size_t want,
@@ -389,7 +413,24 @@ int main(void) {
 	const char* idC = "cccccccccccccccc";
 	const char* secC = "00112233445566778899aabbccddeeff";
 	remove(DATA);
+	write_file(CA_FILE, test_ca);
+	write_file(CERT_FILE, test_srv);
+	write_file(KEY_FILE, test_srv_key);
+	setenv("CAVEX_LOBBY_CA", CA_FILE, 1);
+	CHECK(net_tls_init(), "TLS init: %s", net_tls_last_error());
 	lobby_start();
+
+	{
+		/* an old game talks plain text: it is told to update */
+		struct device O;
+		CHECK(dev_open(&O, idC, secC), "plain connect");
+		net_tls_free(O.c.tls);
+		O.c.tls = NULL;
+		dev_run(&O, 500);
+		CHECK(O.login_fail && !strcmp(O.login_fail_text, "Please update CavEX"),
+			  "plain text game told to update ('%s')", O.login_fail_text);
+		net_conn_close(&O.c);
+	}
 
 	/* the site creates accounts, players and a friendship */
 	JSON_Object* o = admin("account alice");
@@ -438,7 +479,9 @@ int main(void) {
 	dev_run(&A, 150);
 	dev_run(&B, 150);
 	dev_run(&C, 150);
-	CHECK(A.login_ok && B.login_ok && C.login_ok, "login");
+	CHECK(A.login_ok && B.login_ok && C.login_ok, "login (%d %d %d: %s%s%s)",
+		  A.login_ok, B.login_ok, C.login_ok, net_conn_tls_error(&A.c),
+		  net_conn_tls_error(&B.c), net_conn_tls_error(&C.c));
 	CHECK(A.got_accounts && A.accounts.count == 0, "no accounts yet");
 
 	/* linking by code */
@@ -643,8 +686,13 @@ int main(void) {
 	const char* hello = "hello through the relay";
 	wire_bytes(&ra.out, hello, strlen(hello));
 	uint8_t buf[64];
-	net_conn_pump(&ra, now_ms());
-	size_t got = relay_collect(&rb, buf, strlen(hello), 2000);
+	/* the TLS handshake takes a few rounds: keep both ends going */
+	size_t got = 0;
+	uint32_t start = now_ms();
+	while(got < strlen(hello) && now_ms() - start < 2000) {
+		net_conn_pump(&ra, now_ms());
+		got += relay_collect(&rb, buf + got, strlen(hello) - got, 10);
+	}
 	CHECK(got == strlen(hello) && !memcmp(buf, hello, got),
 		  "client -> host bytes (%zu)", got);
 
@@ -655,7 +703,7 @@ int main(void) {
 		data[i] = (uint8_t)(i * 31 + 7);
 	wire_bytes(&rb.out, data, big);
 	got = 0;
-	uint32_t start = now_ms();
+	start = now_ms();
 	while(got < big && now_ms() - start < 5000) {
 		net_conn_pump(&rb, now_ms());
 		got += relay_collect(&ra, recv_buf + got, big - got, 20);
@@ -862,6 +910,9 @@ int main(void) {
 
 	lobby_shutdown();
 	remove(DATA);
+	remove(CA_FILE);
+	remove(CERT_FILE);
+	remove(KEY_FILE);
 	json_value_free(admin_answer);
 	printf("%d checks, %d failures\n", checks, failures);
 	return failures ? 1 : 0;
