@@ -63,7 +63,17 @@ else()
 	message(FATAL_ERROR "Unsupported desktop platform")
 endif()
 
+# TLS to the lobby: the system's mbedtls (apt install libmbedtls-dev) and the
+# sources every program with a lobby connection needs
+set(CAVEX_TLS_LIBS mbedtls mbedx509 mbedcrypto)
+set(CAVEX_TLS_SOURCES
+	source/network/net_tls.c
+	source/network/net_tls_roots.c
+	source/network/net_time.c
+)
+
 set(CAVEX_SOURCES
+	${CAVEX_TLS_SOURCES}
 				source/block/aabb.c
 				source/block/block_bed.c
 				source/block/block_bedrock.c
@@ -341,7 +351,6 @@ set(CAVEX_SOURCES
 				source/network/players.c
 				source/network/legacy_players.c
 				source/network/deleted_players.c
-				source/network/net_time.c
 				source/network/lobby_proto.c
 				source/platform/device_id.c
 				source/run_python.c
@@ -451,7 +460,7 @@ endif()
 if(NOT CAVEX_NO_MPG123)
 	target_include_directories(cavex PRIVATE ${MPG123_INCLUDE_DIRS})
 endif()
-target_link_libraries(cavex ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB ${ALSA_LIBRARIES} ${CAVEX_AUDIO_LIBS} glfw GLEW::GLEW OpenGL::GL ${MPG123_LIBRARIES})
+target_link_libraries(cavex ${CAVEX_TLS_LIBS} ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB ${ALSA_LIBRARIES} ${CAVEX_AUDIO_LIBS} glfw GLEW::GLEW OpenGL::GL ${MPG123_LIBRARIES})
 if(CAVEX_NO_MPG123)
 	target_compile_definitions(cavex PRIVATE CAVEX_NO_MPG123=1)
 endif()
@@ -480,11 +489,14 @@ if(IS_PC_BUILD AND NOT WIN32)
         source/network/protocol.c
         source/network/net_socket.c
         source/network/net_conn.c
+        ${CAVEX_TLS_SOURCES}
+        source/platform/time.c
+        source/platform/thread.c
     )
     target_include_directories(test_protocol PRIVATE source)
     set_target_properties(test_protocol PROPERTIES C_STANDARD 99)
     target_compile_definitions(test_protocol PRIVATE PROTO_TESTING=1 PLATFORM_PC CGLM_ALL_UNALIGNED)
-    target_link_libraries(test_protocol ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} m)
+    target_link_libraries(test_protocol ${CAVEX_TLS_LIBS} ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} m)
 
     # The console's player list (local and account players).
     add_executable(test_players
@@ -542,11 +554,14 @@ if(IS_PC_BUILD AND NOT WIN32)
         source/network/net_socket.c
         source/network/net_conn.c
         source/network/net_lan.c
+        ${CAVEX_TLS_SOURCES}
+        source/platform/time.c
+        source/platform/thread.c
     )
     target_include_directories(net_probe PRIVATE source)
     set_target_properties(net_probe PROPERTIES C_STANDARD 99)
     target_compile_definitions(net_probe PRIVATE PROTO_TESTING=1 PLATFORM_PC CGLM_ALL_UNALIGNED)
-    target_link_libraries(net_probe ZLIB::ZLIB m)
+    target_link_libraries(net_probe ${CAVEX_TLS_LIBS} ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} m)
 endif()
 
 # CPython einbetten (nur wenn gefunden). init_pc.py ruft CavEX-Funktionen ueber
@@ -579,7 +594,7 @@ set_target_properties(cavex_server PROPERTIES C_STANDARD 99 CXX_STANDARD 98)
 if(NOT MSVC)
 	target_compile_options(cavex_server PRIVATE -fwrapv)
 endif()
-target_link_libraries(cavex_server ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB)
+target_link_libraries(cavex_server ${CAVEX_TLS_LIBS} ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB)
 if(NOT WIN32)
 	target_link_libraries(cavex_server m)
 endif()
@@ -595,7 +610,7 @@ if(IS_PC_BUILD AND NOT WIN32)
 	target_include_directories(test_legacy PRIVATE ${CAVEX_INCLUDES})
 	set_target_properties(test_legacy PROPERTIES C_STANDARD 99 CXX_STANDARD 98)
 	target_compile_options(test_legacy PRIVATE -fwrapv)
-	target_link_libraries(test_legacy ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB m)
+	target_link_libraries(test_legacy ${CAVEX_TLS_LIBS} ${CMAKE_THREAD_LIBS_INIT} ZLIB::ZLIB m)
 endif()
 
 
@@ -609,6 +624,9 @@ if(IS_PC_BUILD AND NOT WIN32)
         source/network/protocol.c
         source/network/net_socket.c
         source/network/net_conn.c
+        ${CAVEX_TLS_SOURCES}
+        source/platform/time.c
+        source/platform/thread.c
         source/parson/parson.c
     )
     add_executable(cavex_lobby source/lobby/cavex_lobby.c ${CAVEX_LOBBY_SOURCES})
@@ -617,6 +635,6 @@ if(IS_PC_BUILD AND NOT WIN32)
         target_include_directories(${t} PRIVATE source)
         set_target_properties(${t} PROPERTIES C_STANDARD 99)
         target_compile_definitions(${t} PRIVATE PLATFORM_PC CGLM_ALL_UNALIGNED)
-        target_link_libraries(${t} ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} m)
+        target_link_libraries(${t} ${CAVEX_TLS_LIBS} ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT} m)
     endforeach()
 endif()

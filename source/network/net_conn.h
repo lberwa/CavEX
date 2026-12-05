@@ -27,6 +27,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "net_tls.h"
 #include "protocol.h"
 #include "wire.h"
 
@@ -51,11 +52,16 @@ struct net_conn {
 	/* false: never inject PING frames (raw relay streams: the bytes belong
 	 * to the two game endpoints, which keep the stream alive themselves) */
 	bool keepalive;
+	/* set: everything goes through this TLS session (owned, freed by
+	 * net_conn_close); NULL: plain socket */
+	struct net_tls* tls;
 };
 
 void net_conn_init(struct net_conn* c, int fd, uint32_t now_ms);
-/* closes the socket and frees the buffers */
+/* closes the socket and frees the buffers (and the TLS session) */
 void net_conn_close(struct net_conn* c);
+/* why the TLS session failed, "" if it did not (or there is none) */
+const char* net_conn_tls_error(const struct net_conn* c);
 
 /* Reads everything available and sends as much queued data as possible.
  * Also sends a PING when idle. Returns false once the connection is closed
