@@ -1784,6 +1784,12 @@ static void drop_conn(int index) {
 	const char* tls_error = net_conn_tls_error(&lc->c);
 	if(tls_error[0] && !net_tls_plaintext(lc->c.tls))
 		lobby_log("%s: %s", lc->addr, tls_error);
+	else if(lc->c.tls && !net_tls_ready(lc->c.tls))
+		lobby_log("%s: gone before the TLS handshake finished (%u ms)",
+				  lc->addr, now_ms() - lc->created_ms);
+	else if(!lc->tls_decided)
+		lobby_log("%s: gone before sending anything (%u ms)", lc->addr,
+				  now_ms() - lc->created_ms);
 	if(lc->peer) {
 		/* the other end of the relay goes too, after what it still has to
 		 * send (the last words of this end, forwarded just now) */
@@ -1982,7 +1988,7 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 			}
 			for(int i = 0; i < conn_count; i++) {
 				fds[k] = conns[i]->c.fd;
-				ww[k++] = net_conn_want_write(&conns[i]->c);
+				ww[k++] = net_conn_wait_write(&conns[i]->c);
 			}
 			nsock_wait(fds, ww, k, 10);
 		}

@@ -80,6 +80,8 @@ size_t net_conn_begin(struct net_conn* c, enum proto_msg type);
 void net_conn_end(struct net_conn* c, size_t frame_start);
 
 bool net_conn_want_write(const struct net_conn* c);
+/* for nsock_wait: wait until writable (not during a TLS handshake) */
+bool net_conn_wait_write(const struct net_conn* c);
 /* bytes queued but not yet handed to the socket */
 size_t net_conn_pending(const struct net_conn* c);
 

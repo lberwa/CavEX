@@ -185,6 +185,16 @@ bool net_conn_want_write(const struct net_conn* c) {
 	return !c->closed && c->out.len > c->out_pos;
 }
 
+bool net_conn_wait_write(const struct net_conn* c) {
+	/* during the TLS handshake the queued data cannot go out yet: waiting
+	 * for "writable" would return at once and spin the thread (on the Wii
+	 * that starves every thread of the same priority, e.g. the world
+	 * server); the handshake moves on when the other side answers */
+	if(c->tls && !net_tls_ready(c->tls))
+		return false;
+	return net_conn_want_write(c);
+}
+
 size_t net_conn_pending(const struct net_conn* c) {
 	return c->closed ? 0 : c->out.len - c->out_pos;
 }
