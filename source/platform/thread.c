@@ -231,6 +231,18 @@ bool tchannel_send(struct thread_channel* c, void* msg, bool block) {
 	return true;
 }
 
+void thread_mutex_init(struct thread_mutex* m) {
+	pthread_mutex_init(&m->native, NULL);
+}
+
+void thread_mutex_lock(struct thread_mutex* m) {
+	pthread_mutex_lock(&m->native);
+}
+
+void thread_mutex_unlock(struct thread_mutex* m) {
+	pthread_mutex_unlock(&m->native);
+}
+
 #endif
 
 #ifdef PLATFORM_WII
@@ -285,6 +297,18 @@ bool tchannel_receive(struct thread_channel* c, void** msg, bool block) {
 
 bool tchannel_send(struct thread_channel* c, void* msg, bool block) {
 	return MQ_Send(c->native, msg, block ? MQ_MSG_BLOCK : MQ_MSG_NOBLOCK);
+}
+
+void thread_mutex_init(struct thread_mutex* m) {
+	LWP_MutexInit(&m->native, false);
+}
+
+void thread_mutex_lock(struct thread_mutex* m) {
+	LWP_MutexLock(m->native);
+}
+
+void thread_mutex_unlock(struct thread_mutex* m) {
+	LWP_MutexUnlock(m->native);
 }
 
 #endif
