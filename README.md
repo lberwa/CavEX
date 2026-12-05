@@ -161,7 +161,7 @@ make clean IS_PC_BUILD=0
 __first install the libarys:__
 
 ```bash
-sudo apt install cmake zlib1g-dev libasound2-dev libglfw3-dev libglew-dev libmpg123-dev
+sudo apt install cmake zlib1g-dev libasound2-dev libglfw3-dev libglew-dev libmpg123-dev libmbedtls-dev
 ```
 
 ----------------
@@ -196,7 +196,7 @@ cd ~/Downloads
 git clone https://github.com/microsoft/vcpkg.git
 cd vcpkg
 ./bootstrap-vcpkg.sh
-./vcpkg install glfw3 glew zlib mpg123 --triplet x64-mingw-static
+./vcpkg install glfw3 glew zlib mpg123 mbedtls --triplet x64-mingw-static
 rm -rf ~/Downloads/vcpkg/downloads/* ~/Downloads/vcpkg/buildtrees/* ~/Downloads/vcpkg/packages/*
 sudo mv ~/Downloads/vcpkg /opt/vcpkg
 ```
