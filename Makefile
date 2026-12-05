@@ -224,6 +224,9 @@ export INCLUDE	:=	$(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
 					-I$(LIBOGC_INC)
 # Zusätzliche Include-Pfade für parson und lodepng
 export INCLUDE += -I/opt/devkitpro/portlibs/wii/include
+# mbedtls 4.0 headers that belong to the libmbedtls.a Python/curl link (TLS
+# to the lobby, source/network/net_tls.c)
+export INCLUDE += -I$(DEVKITPRO)/portlibs/ppc/include
 
 #---------------------------------------------------------------------------------
 # build a list of library paths

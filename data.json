@@ -3924,6 +3924,22 @@
       "source/network/test_time.c"
     ],
     [
+      "source/network/net_tls.c",
+      "source/network/net_tls.c"
+    ],
+    [
+      "source/network/net_tls.h",
+      "source/network/net_tls.h"
+    ],
+    [
+      "source/network/net_tls_roots.c",
+      "source/network/net_tls_roots.c"
+    ],
+    [
+      "source/network/test_tls.c",
+      "source/network/test_tls.c"
+    ],
+    [
       "source/lobby/lobby_server.c",
       "source/lobby/lobby_server.c"
     ],
