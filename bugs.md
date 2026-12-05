@@ -232,6 +232,23 @@
 
 * TNT can't light other TNT
 
+* all player saves to level.dat
+
+* player 2 in splitscreen doesn't spawn on the spawn point
+
+* in a new world you spawn sometimes in water
+
+* the nether portal doesn't spawn on land
+
+* the water sound
+
+* the light of players
+
+* size of worlds is incorrect
+
+* size of creative inventory is incorrect
+
+
 
 
 
