@@ -95,6 +95,10 @@ struct lconn {
 	struct net_conn c;
 	/* the first byte decided between TLS and an old game in plain text */
 	bool tls_decided;
+	bool tls_logged;     /* handshake time written to the log */
+	uint64_t relayed;    /* relay: bytes forwarded from this end */
+	uint32_t relay_ms;   /* relay: when both ends were connected */
+	bool relay_host;     /* relay: this is the host's end */
 	enum conn_kind kind;
 	int device;
 	char addr[32];
@@ -919,6 +923,7 @@ static void handle_attach(struct lconn* lc, struct wire_reader* r) {
 	lc->device = dev;
 	lc->session = sid;
 	lc->c.keepalive = false; /* the stream belongs to the game endpoints */
+	lc->relay_host = role == LOBBY_ROLE_HOST;
 	if(role == LOBBY_ROLE_HOST)
 		s->host = lc;
 	else
@@ -928,6 +933,7 @@ static void handle_attach(struct lconn* lc, struct wire_reader* r) {
 		s->host->peer = s->client;
 		s->client->peer = s->host;
 		s->host->kind = s->client->kind = CONN_RELAY;
+		s->host->relay_ms = s->client->relay_ms = now_ms();
 		lobby_log("relay session %08x connected", sid);
 		remove_session(s);
 	}
@@ -1010,6 +1016,7 @@ static void forward(struct lconn* lc) {
 		return;
 	wire_bytes(&lc->peer->c.out, lc->c.in.data + lc->c.in_pos, avail);
 	lc->c.in_pos += avail;
+	lc->relayed += avail;
 }
 
 /* ------------------------------------------------------- admin commands */
@@ -1767,6 +1774,13 @@ static void drop_conn(int index) {
 		lobby_log("device %s offline", devices[lc->device].id);
 		notify_conn_players(lc);
 	}
+	if(lc->kind == CONN_RELAY && lc->relay_ms) {
+		uint32_t ms = now_ms() - lc->relay_ms;
+		lobby_log("relay session %08x: %s sent %llu KB in %u s (%llu KB/s)",
+				  lc->session, lc->relay_host ? "host" : "client",
+				  (unsigned long long)(lc->relayed / 1024), ms / 1000,
+				  (unsigned long long)(ms ? lc->relayed / ms * 1000 / 1024 : 0));
+	}
 	const char* tls_error = net_conn_tls_error(&lc->c);
 	if(tls_error[0] && !net_tls_plaintext(lc->c.tls))
 		lobby_log("%s: %s", lc->addr, tls_error);
@@ -1895,6 +1909,12 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 				alive = decide_tls(lc);
 			if(alive && lc->tls_decided)
 				alive = net_conn_pump(&lc->c, now);
+			if(alive && !lc->tls_logged && net_tls_ready(lc->c.tls)) {
+				/* on a LAN this is mostly the device's computing time */
+				lc->tls_logged = true;
+				lobby_log("%s: TLS handshake %u ms", lc->addr,
+						  now - lc->created_ms);
+			}
 			if(alive)
 				alive = handle_frames(lc);
 			if(alive && lc->kind == CONN_NEW
