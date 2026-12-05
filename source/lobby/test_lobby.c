@@ -713,13 +713,30 @@ int main(void) {
 	free(data);
 	free(recv_buf);
 
+	/* the host's last words (a REJECT, say) and its close arrive together:
+	 * the words still reach the other end before it is closed too */
+	const char* last_words = "the last words";
+	wire_bytes(&rb.out, last_words, strlen(last_words));
+	while(net_conn_pending(&rb) && net_conn_pump(&rb, now_ms()))
+		;
 	net_conn_close(&rb);
+	char lw[32] = "";
 	start = now_ms();
 	bool closed = false;
+	size_t lw_got = 0;
 	while(!closed && now_ms() - start < 2000) {
 		closed = !net_conn_pump(&ra, now_ms());
+		size_t avail = ra.in.len - ra.in_pos;
+		if(avail > sizeof(lw) - 1 - lw_got)
+			avail = sizeof(lw) - 1 - lw_got;
+		memcpy(lw + lw_got, ra.in.data + ra.in_pos, avail);
+		ra.in_pos += avail;
+		lw_got += avail;
 		usleep(5000);
 	}
+	CHECK(lw_got == strlen(last_words) && !memcmp(lw, last_words, lw_got),
+		  "data sent right before the close is forwarded ('%.*s')",
+		  (int)lw_got, lw);
 	CHECK(closed, "relay end closed with its peer");
 	net_conn_close(&ra);
 

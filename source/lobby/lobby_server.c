@@ -43,6 +43,7 @@
 #define SESSION_TIMEOUT_MS 20000u /* both relay ends must attach by then */
 #define LINK_CODE_VALID_S 600     /* a link code lives 10 minutes */
 #define RELAY_MAX_PENDING (1024u * 1024u)
+#define RELAY_CLOSE_MS 5000u /* the peer of a closed relay end may flush */
 #define CERT_CHECK_MS 60000u /* look for a renewed certificate once a minute */
 #define TLS_HANDSHAKE_BYTE 0x16
 
@@ -110,6 +111,9 @@ struct lconn {
 	/* relay */
 	uint32_t session;
 	struct lconn* peer;
+	/* the other end went away: close once our output is sent */
+	bool closing;
+	uint32_t closing_ms;
 	bool dead;
 };
 
@@ -1767,8 +1771,11 @@ static void drop_conn(int index) {
 	if(tls_error[0] && !net_tls_plaintext(lc->c.tls))
 		lobby_log("%s: %s", lc->addr, tls_error);
 	if(lc->peer) {
+		/* the other end of the relay goes too, after what it still has to
+		 * send (the last words of this end, forwarded just now) */
 		lc->peer->peer = NULL;
-		lc->peer->dead = true; /* the other end of the relay goes too */
+		lc->peer->closing = true;
+		lc->peer->closing_ms = now_ms();
 	}
 	for(int i = 0; i < session_count; i++) {
 		if(sessions[i].host == lc)
@@ -1893,12 +1900,17 @@ int lobby_run(const struct lobby_config* cfg, volatile sig_atomic_t* stop) {
 			if(alive && lc->kind == CONN_NEW
 			   && now - lc->created_ms > LOGIN_TIMEOUT_MS)
 				alive = false;
+			if(alive && lc->closing
+			   && (net_conn_pending(&lc->c) == 0
+				   || (int32_t)(now - lc->closing_ms) > (int32_t)RELAY_CLOSE_MS))
+				alive = false;
 			if(!alive)
 				lc->dead = true;
 		}
-		/* forward after all reads, then drop the dead (and their peers) */
+		/* forward after all reads (also what a dying end received last),
+		 * then drop the dead; their peers close after flushing */
 		for(int i = 0; i < conn_count; i++)
-			if(conns[i]->kind == CONN_RELAY && !conns[i]->dead)
+			if(conns[i]->kind == CONN_RELAY)
 				forward(conns[i]);
 		/* flush; dead connections get one last best-effort write so a final
 		 * LOGIN_FAIL / NOTICE reaches the device before the close */
