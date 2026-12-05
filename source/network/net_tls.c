@@ -71,6 +71,9 @@ struct net_tls {
 	bool failed;
 	bool plaintext;
 	bool first_read; /* server: the first byte tells TLS from plain text */
+	/* length of a write that would block: mbedtls must be called again
+	 * with exactly that length (the caller's buffer may have grown) */
+	size_t blocked_len;
 	struct server_conf* sconf;
 	char error[96];
 };
@@ -184,6 +187,8 @@ static int verify_dates(void* ctx, mbedtls_x509_crt* crt, int depth,
 
 static int bio_send(void* ctx, const unsigned char* buf, size_t len) {
 	struct net_tls* t = ctx;
+	if(t->fd == NSOCK_INVALID)
+		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 	int n = nsock_send(t->fd, buf, len);
 	if(n > 0)
 		return n;
@@ -193,6 +198,8 @@ static int bio_send(void* ctx, const unsigned char* buf, size_t len) {
 
 static int bio_recv(void* ctx, unsigned char* buf, size_t len) {
 	struct net_tls* t = ctx;
+	if(t->fd == NSOCK_INVALID)
+		return MBEDTLS_ERR_SSL_INTERNAL_ERROR;
 	int n = nsock_recv(t->fd, buf, len);
 	if(n > 0 && t->first_read) {
 		t->first_read = false;
@@ -419,7 +426,10 @@ int net_tls_send(struct net_tls* t, const void* data, size_t len) {
 	net_tls_lock();
 	int res = handshake_step(t);
 	if(res == NSOCK_WOULD_BLOCK && t->ready) {
+		if(t->blocked_len && len > t->blocked_len)
+			len = t->blocked_len;
 		int r = mbedtls_ssl_write(&t->ssl, data, len);
+		t->blocked_len = would_block(r) ? len : 0;
 		if(r > 0)
 			res = r;
 		else
@@ -450,11 +460,16 @@ static void conf_release(struct server_conf* c) {
 	}
 }
 
+void net_tls_socket_closed(struct net_tls* t) {
+	if(t)
+		t->fd = NSOCK_INVALID;
+}
+
 void net_tls_free(struct net_tls* t) {
 	if(!t)
 		return;
 	net_tls_lock();
-	if(t->ready && !t->failed)
+	if(t->ready && !t->failed && t->fd != NSOCK_INVALID)
 		mbedtls_ssl_close_notify(&t->ssl); /* best effort */
 	mbedtls_ssl_free(&t->ssl);
 	conf_release(t->sconf);

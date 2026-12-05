@@ -31,6 +31,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "net_conn.h"
 #include "net_socket.h"
 #include "net_tls.h"
 
@@ -186,9 +187,92 @@ int main(void) {
 			  "server -> client, %zu bytes", big);
 		free(data);
 		free(back);
+
+		/* like net_conn: while a send is blocked, more data is queued, so
+		 * the retry offers a longer buffer that starts with the same bytes.
+		 * Nothing may get lost or skipped. */
+		size_t total = 8u * 1024u * 1024u;
+		uint8_t* stream = malloc(total);
+		uint8_t* recv_buf = malloc(total);
+		for(size_t i = 0; i < total; i++)
+			stream[i] = (uint8_t)(i * 13 + 5 + (i >> 11));
+		size_t queued = 1000, sent = 0, received = 0;
+		bool blocked = false, failed = false;
+		for(int round = 0; round < 200000 && received < total && !failed;
+			round++) {
+			if(sent < queued) {
+				int n = net_tls_send(s, stream + sent, queued - sent);
+				if(n > 0)
+					sent += (size_t)n;
+				else if(n == NSOCK_WOULD_BLOCK)
+					blocked = true;
+				else
+					failed = true;
+			}
+			if(queued < total)
+				queued = queued + 7000 < total ? queued + 7000 : total;
+			if(blocked) { /* the reader starts once the writer got stuck */
+				int n = net_tls_recv(c, recv_buf + received, total - received);
+				if(n > 0)
+					received += (size_t)n;
+				else if(n == NSOCK_CLOSED)
+					failed = true;
+			}
+		}
+		CHECK(blocked, "the writer got blocked at least once");
+		CHECK(!failed && received == total && sent == total
+				  && !memcmp(stream, recv_buf, total),
+			  "blocked sends retried with more data: %zu/%zu bytes intact",
+			  received, total);
+		free(stream);
+		free(recv_buf);
+
 		net_tls_free(c);
 		net_tls_free(s);
 		nsock_close(cfd);
+		nsock_close(sfd);
+	}
+
+	{
+		/* net_conn gives up on a session and closes the socket at once.
+		 * Its number may then go to another thread's new socket before
+		 * net_conn_close: no TLS alert may be written there. */
+		int cfd, sfd;
+		CHECK(socket_pair(&cfd, &sfd), "connect for the close test");
+		struct net_conn nc;
+		net_conn_init(&nc, cfd, 0);
+		nc.keepalive = false;
+		nc.tls = net_tls_client(cfd, "localhost");
+		struct net_tls* s = net_tls_accept(server, sfd);
+		bool up = false;
+		for(int i = 0; i < 5000 && !up; i++) {
+			uint8_t x;
+			net_conn_pump(&nc, 0);
+			net_tls_recv(s, &x, 0);
+			up = net_tls_ready(nc.tls) && net_tls_ready(s);
+			usleep(200);
+		}
+		CHECK(up, "handshake through net_conn");
+		/* the peer stays silent: net_conn gives up (timeout) */
+		CHECK(!net_conn_pump(&nc, NET_CONN_TIMEOUT_MS + 1), "timed out");
+		/* a new connection gets the lowest free number: the old one */
+		int ofd, opeer;
+		CHECK(socket_pair(&ofd, &opeer) && ofd == cfd,
+			  "new socket reuses the number (%d, %d)", ofd, cfd);
+		net_conn_close(&nc);
+		uint8_t junk[64];
+		int leaked = 0;
+		for(int i = 0; i < 50; i++) {
+			int n = nsock_recv(opeer, junk, sizeof(junk));
+			if(n > 0)
+				leaked += n;
+			usleep(1000);
+		}
+		CHECK(leaked == 0, "no TLS alert sent into the new connection (%d bytes)",
+			  leaked);
+		nsock_close(ofd);
+		nsock_close(opeer);
+		net_tls_free(s);
 		nsock_close(sfd);
 	}
 

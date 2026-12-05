@@ -525,6 +525,9 @@ if(IS_PC_BUILD AND NOT WIN32)
     # The TLS layer (lobby and relay connections).
     add_executable(test_tls
         source/network/test_tls.c
+        source/network/net_conn.c
+        source/network/protocol.c
+        source/network/wire.c
         source/network/net_tls.c
         source/network/net_tls_roots.c
         source/network/net_time.c
@@ -535,7 +538,7 @@ if(IS_PC_BUILD AND NOT WIN32)
     target_include_directories(test_tls PRIVATE source)
     set_target_properties(test_tls PROPERTIES C_STANDARD 99)
     target_compile_definitions(test_tls PRIVATE TLS_TESTING=1 PLATFORM_PC)
-    target_link_libraries(test_tls mbedtls mbedx509 mbedcrypto ${CMAKE_THREAD_LIBS_INIT})
+    target_link_libraries(test_tls ${CAVEX_TLS_LIBS} ZLIB::ZLIB ${CMAKE_THREAD_LIBS_INIT})
 
     # Cleaning up the saves of deleted players in a world.
     add_executable(test_deleted

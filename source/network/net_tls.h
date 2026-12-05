@@ -80,6 +80,9 @@ const char* net_tls_error(const struct net_tls* t);
 const char* net_tls_last_error(void);
 /* frees the session; the socket stays open (the caller closes it) */
 void net_tls_free(struct net_tls* t);
+/* the socket is about to be closed before the session is freed: never
+ * touch it again (its number may soon belong to another socket) */
+void net_tls_socket_closed(struct net_tls* t);
 
 /* tests: the clock certificate dates are checked against (default:
  * net_time, then the device clock) */

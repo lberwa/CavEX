@@ -85,6 +85,7 @@ static int conn_send(struct net_conn* c, const void* data, size_t len) {
 }
 
 static void net_conn_fail(struct net_conn* c) {
+	net_tls_socket_closed(c->tls); /* freed later, with its error text */
 	if(c->fd >= 0)
 		nsock_close(c->fd);
 	c->fd = NSOCK_INVALID;
