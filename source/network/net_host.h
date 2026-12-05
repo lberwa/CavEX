@@ -31,6 +31,8 @@
 
 #include "client_interface.h"
 
+struct net_tls;
+
 /* start hosting (main thread); false if the port cannot be opened */
 bool net_host_start(uint16_t port, const char* world_name);
 /* stop hosting and disconnect everyone (main thread) */
@@ -45,10 +47,11 @@ const char* net_host_world(void);
 void net_host_set_friends(bool open);
 bool net_host_friends(void);
 /* Take over an already connected socket, e.g. a friend coming in through
- * the lobby relay. preamble (may be NULL) is sent before anything else.
- * Any thread. Returns false (and closes fd) if not hosting. */
-bool net_host_adopt(int fd, const char* peer, const void* preamble,
-					size_t preamble_len);
+ * the lobby relay. tls (may be NULL) is the session on it, taken over too.
+ * preamble (may be NULL) is sent before anything else. Any thread. Returns
+ * false (and closes fd, frees tls) if not hosting. */
+bool net_host_adopt(int fd, struct net_tls* tls, const char* peer,
+					const void* preamble, size_t preamble_len);
 
 struct net_host_stats {
 	bool active;

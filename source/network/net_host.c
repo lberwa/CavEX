@@ -69,6 +69,7 @@ struct host_conn {
 /* a connected socket handed over by another thread (lobby relay) */
 struct host_adopt {
 	int fd;
+	struct net_tls* tls;
 	char peer[32];
 	size_t preamble_len;
 	uint8_t preamble[]; /* sent before anything else */
@@ -192,8 +193,13 @@ static void adopt_pending(void) {
 	while(tchannel_receive(&adopt_q, &p, false)) {
 		struct host_adopt* a = p;
 		struct host_conn* hc = conn_accept(a->fd, a->peer);
-		if(hc && a->preamble_len)
-			wire_bytes(&hc->c.out, a->preamble, a->preamble_len);
+		if(hc) {
+			hc->c.tls = a->tls;
+			if(a->preamble_len)
+				wire_bytes(&hc->c.out, a->preamble, a->preamble_len);
+		} else {
+			net_tls_free(a->tls); /* conn_accept closed the socket */
+		}
 		free(a);
 	}
 }
@@ -202,6 +208,7 @@ static void adopt_discard(void) {
 	void* p;
 	while(tchannel_receive(&adopt_q, &p, false)) {
 		struct host_adopt* a = p;
+		net_tls_free(a->tls);
 		nsock_close(a->fd);
 		free(a);
 	}
@@ -663,23 +670,27 @@ bool net_host_friends(void) {
 	return host_friends;
 }
 
-bool net_host_adopt(int fd, const char* peer, const void* preamble,
-					size_t preamble_len) {
+bool net_host_adopt(int fd, struct net_tls* tls, const char* peer,
+					const void* preamble, size_t preamble_len) {
 	if(!host_run || !out_q_ready) {
+		net_tls_free(tls);
 		nsock_close(fd);
 		return false;
 	}
 	struct host_adopt* a = malloc(sizeof(*a) + preamble_len);
 	if(!a) {
+		net_tls_free(tls);
 		nsock_close(fd);
 		return false;
 	}
 	a->fd = fd;
+	a->tls = tls;
 	snprintf(a->peer, sizeof(a->peer), "%s", peer ? peer : "relay");
 	a->preamble_len = preamble ? preamble_len : 0;
 	if(a->preamble_len)
 		memcpy(a->preamble, preamble, preamble_len);
 	if(!tchannel_send(&adopt_q, a, false)) {
+		net_tls_free(tls);
 		nsock_close(fd);
 		free(a);
 		return false;

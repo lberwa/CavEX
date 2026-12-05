@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include "graphics/gfx_settings.h"
 #include "version.h"
+#include "network/net_tls.h"
 
 /* Letzter Python-Fehler (Datei:Zeile + Meldung) fuer die Anzeige im Menue.
    Leer, wenn init.py sauber lief. In allen Builds vorhanden. */
@@ -168,7 +169,7 @@ static void set_main_global(const char *name, PyObject *value /* stolen */) {
 extern void sdlog(const char *msg);
 extern volatile bool g_python_running; /* Trace-Thread darf waehrenddessen kein FAT anfassen */
 
-void cavex_run_python_file(const char *path, const char *arg) {
+static void run_python_file(const char *path, const char *arg) {
 	g_python_running = true;
 	size_t count = 2;
 	PyStatus status = Py_Init_Custom(
@@ -503,7 +504,7 @@ static void set_main_global(const char *name, PyObject *value /* stolen */) {
 /* Adresse einer Funktion als Python-int (64-bit-tauglich fuer x86-64). */
 #define PY_ADDR(fn) PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)(fn))
 
-void cavex_run_python_file(const char *path, const char *arg) {
+static void run_python_file(const char *path, const char *arg) {
 	Py_Initialize();
 
 	/* Skriptverzeichnis (alles vor dem letzten '/') fuer sys.path. */
@@ -674,6 +675,15 @@ void cavex_python_selftest(void) {
 #endif
 
 #endif /* PLATFORM_PC */
+
+/* Python scripts may use mbedtls too (curl): the TLS lock keeps the network
+ * threads out of it while a script runs. Scripts run only in the server
+ * screen, never during online play, so nothing waits long. */
+void cavex_run_python_file(const char *path, const char *arg) {
+	net_tls_lock();
+	run_python_file(path, arg);
+	net_tls_unlock();
+}
 
 /////////////////////////////////////////////////////////////////////
 

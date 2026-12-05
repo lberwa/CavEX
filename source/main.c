@@ -77,6 +77,7 @@
 #include "network/server_local.h"
 #include "network/net_client.h"
 #include "network/lobby_client.h"
+#include "network/net_tls.h"
 #include "network/players.h"
 #include "dedicated.h"
 #include "particle.h"
@@ -690,6 +691,11 @@ int main(int argc, char **argv)
 	 * players as the lobby sent them last */
 	players_init(json_object(gstate.config_user.root), save_user_config,
 				 lobby_client_accounts());
+
+	/* TLS for the lobby and the relay: once, on the main thread, before any
+	 * network thread or Python script uses mbedtls */
+	if(!net_tls_init())
+		printf("TLS unusable: %s\n", net_tls_last_error());
 
 #ifdef PLATFORM_PC
 	/* dedicated server: no window, graphics, sound or input */

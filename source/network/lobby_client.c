@@ -30,6 +30,8 @@
 #include "net_conn.h"
 #include "net_host.h"
 #include "net_socket.h"
+#include "net_time.h"
+#include "net_tls.h"
 #include "players.h"
 #include "protocol.h"
 
@@ -280,6 +282,13 @@ static void open_relay_for_host(uint32_t session, const char* friend_name) {
 			   nsock_last_error());
 		return;
 	}
+	struct net_tls* tls = net_tls_client(fd, t_host);
+	if(!tls) {
+		printf("[lobby] relay for %s failed: %s\n", friend_name,
+			   net_tls_last_error());
+		nsock_close(fd);
+		return;
+	}
 	struct wire_buf b;
 	wire_init(&b);
 	size_t f = proto_frame_begin(&b, (enum proto_msg)LMSG_RELAY_ATTACH);
@@ -287,10 +296,12 @@ static void open_relay_for_host(uint32_t session, const char* friend_name) {
 	proto_frame_end(&b, f);
 	char peer[32];
 	snprintf(peer, sizeof(peer), "relay:%.24s", friend_name);
-	if(b.oom)
+	if(b.oom) {
+		net_tls_free(tls);
 		nsock_close(fd);
-	else
-		net_host_adopt(fd, peer, b.data, b.len);
+	} else {
+		net_host_adopt(fd, tls, peer, b.data, b.len);
+	}
 	wire_free(&b);
 }
 
@@ -396,6 +407,10 @@ static void* lobby_thread_main(void* arg) {
 #define T_NOW() ((uint32_t)time_diff_ms(start_time, time_get()))
 
 	thread_connecting = true;
+	/* certificate dates are checked against the internet time; without it
+	 * TLS falls back to the device clock */
+	if(!net_time_sync())
+		printf("[lobby] no internet time\n");
 	int fd = nsock_connect(t_host, t_port);
 	thread_connecting = false;
 	if(fd < 0) {
@@ -408,6 +423,13 @@ static void* lobby_thread_main(void* arg) {
 
 	struct net_conn c;
 	net_conn_init(&c, fd, T_NOW());
+	c.tls = net_tls_client(fd, t_host);
+	if(!c.tls) {
+		post_text(EV_FAILED, net_tls_last_error(), false);
+		net_conn_close(&c);
+		thread_done = true;
+		return NULL;
+	}
 	size_t f = net_conn_begin(&c, (enum proto_msg)LMSG_LOGIN);
 	lobby_write_login(&c.out, t_id, t_secret);
 	net_conn_end(&c, f);
@@ -436,6 +458,8 @@ static void* lobby_thread_main(void* arg) {
 		bool ww[1] = {net_conn_want_write(&c)};
 		nsock_wait(fds, ww, 1, 20);
 	}
+	if(!reason[0] && net_conn_tls_error(&c)[0])
+		snprintf(reason, sizeof(reason), "%s", net_conn_tls_error(&c));
 	net_conn_close(&c);
 
 	if(thread_run) {

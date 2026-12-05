@@ -273,9 +273,16 @@ static void* client_thread_main(void* arg) {
 	struct net_conn c;
 	net_conn_init(&c, fd, client_now());
 
-	/* relay: the lobby reads this one frame, everything after it goes
-	 * unchanged to the host */
+	/* relay: TLS to the lobby; the lobby reads this one frame, everything
+	 * after it goes unchanged to the host */
 	if(relay_session) {
+		c.tls = net_tls_client(fd, server_host);
+		if(!c.tls) {
+			set_error(net_tls_last_error());
+			net_conn_close(&c);
+			state = NETC_FAILED;
+			return NULL;
+		}
 		size_t af = net_conn_begin(&c, (enum proto_msg)LMSG_RELAY_ATTACH);
 		lobby_write_attach(&c.out, relay_session, LOBBY_ROLE_CLIENT, relay_id,
 						   relay_secret);
@@ -312,6 +319,8 @@ static void* client_thread_main(void* arg) {
 			alive = false;
 		}
 		if(!alive) {
+			if(!error_text[0] && net_conn_tls_error(&c)[0])
+				set_error(net_conn_tls_error(&c));
 			if(!error_text[0]) {
 				char msg[96];
 				snprintf(msg, sizeof(msg), "Connection lost: %s",
