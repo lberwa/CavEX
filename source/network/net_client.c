@@ -337,7 +337,7 @@ static void* client_thread_main(void* arg) {
 		stats.send_backlog = (uint32_t)net_conn_pending(&c);
 
 		int fds[1] = {c.fd};
-		bool ww[1] = {net_conn_want_write(&c)};
+		bool ww[1] = {net_conn_wait_write(&c)};
 		nsock_wait(fds, ww, 1, 5);
 	}
 
@@ -406,7 +406,8 @@ static bool client_start(const char* host, uint16_t port, int num_local,
 
 	state = NETC_CONNECTING;
 	client_run = true;
-	thread_create(&client_thread, client_thread_main, NULL, 8);
+	/* TLS handshakes need well over the Wii's default 8 KB of stack */
+	thread_create_stack(&client_thread, client_thread_main, NULL, 8, NET_THREAD_STACK);
 	return true;
 }
 

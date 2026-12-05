@@ -41,6 +41,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* stack for every thread that uses TLS: one handshake alone needs about
+ * 8.5 KB (measured on the PC), and libogc's default stack is only 8 KB */
+#define NET_THREAD_STACK (64 * 1024)
+
 struct net_tls;
 struct net_tls_server;
 

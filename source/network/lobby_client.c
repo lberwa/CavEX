@@ -455,7 +455,7 @@ static void* lobby_thread_main(void* arg) {
 			free(p);
 		}
 		int fds[1] = {c.fd};
-		bool ww[1] = {net_conn_want_write(&c)};
+		bool ww[1] = {net_conn_wait_write(&c)};
 		nsock_wait(fds, ww, 1, 20);
 	}
 	if(!reason[0] && net_conn_tls_error(&c)[0])
@@ -611,7 +611,8 @@ static void start_thread(void) {
 	thread_done = false;
 	thread_run = true;
 	thread_started = true;
-	thread_create(&net_thread, lobby_thread_main, NULL, 10);
+	/* TLS handshakes need well over the Wii's default 8 KB of stack */
+	thread_create_stack(&net_thread, lobby_thread_main, NULL, 10, NET_THREAD_STACK);
 }
 
 /* only call once thread_done is set (or to wait for it) */

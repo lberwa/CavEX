@@ -518,7 +518,7 @@ static void* host_thread_main(void* arg) {
 			ww[0] = false;
 			for(int i = 0; i < conn_count; i++) {
 				fds[i + 1] = conns[i]->c.fd;
-				ww[i + 1] = net_conn_want_write(&conns[i]->c);
+				ww[i + 1] = net_conn_wait_write(&conns[i]->c);
 			}
 			nsock_wait(fds, ww, n, 5);
 		} else {
@@ -623,7 +623,8 @@ bool net_host_start(uint16_t port, const char* world_name) {
 	host_run = true;
 	host_active = true;
 	svout_set_remote(net_host_enqueue);
-	thread_create(&host_thread, host_thread_main, NULL, 8);
+	/* TLS handshakes need well over the Wii's default 8 KB of stack */
+	thread_create_stack(&host_thread, host_thread_main, NULL, 8, NET_THREAD_STACK);
 	printf("[net_host] hosting '%s' on port %u\n", host_world, port);
 	return true;
 }
