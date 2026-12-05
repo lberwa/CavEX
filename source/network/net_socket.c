@@ -149,22 +149,30 @@ int nsock_accept(int listen_fd, char* peer, size_t peer_size) {
 	return fd;
 }
 
-int nsock_connect(const char* host, uint16_t port) {
-	struct sockaddr_in addr;
-	memset(&addr, 0, sizeof(addr));
-	addr.sin_family = AF_INET;
-	addr.sin_port = htons(port);
+/* host (dotted IPv4 or name) and port -> address; false if unknown */
+static bool nsock_resolve(const char* host, uint16_t port,
+						  struct sockaddr_in* addr) {
+	memset(addr, 0, sizeof(*addr));
+	addr->sin_family = AF_INET;
+	addr->sin_port = htons(port);
 
 	/* getaddrinfo is not implemented in libogc -> inet_pton / gethostbyname */
-	if(inet_pton(AF_INET, host, &addr.sin_addr) != 1) {
+	if(inet_pton(AF_INET, host, &addr->sin_addr) != 1) {
 		struct hostent* he = gethostbyname(host);
 		if(!he || he->h_addrtype != AF_INET || !he->h_addr_list[0]) {
 			snprintf(last_error, sizeof(last_error), "unknown host '%.40s'",
 					 host);
-			return NSOCK_INVALID;
+			return false;
 		}
-		memcpy(&addr.sin_addr, he->h_addr_list[0], sizeof(addr.sin_addr));
+		memcpy(&addr->sin_addr, he->h_addr_list[0], sizeof(addr->sin_addr));
 	}
+	return true;
+}
+
+int nsock_connect(const char* host, uint16_t port) {
+	struct sockaddr_in addr;
+	if(!nsock_resolve(host, port, &addr))
+		return NSOCK_INVALID;
 
 	int fd = socket(AF_INET, SOCK_STREAM, 0);
 	if(fd < 0)
@@ -265,6 +273,15 @@ bool nsock_udp_broadcast(int fd, uint16_t port, const void* data, size_t len) {
 	addr.sin_family = AF_INET;
 	addr.sin_port = htons(port);
 	addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
+	return sendto(fd, data, len, 0, (struct sockaddr*)&addr, sizeof(addr))
+		== (ssize_t)len;
+}
+
+bool nsock_udp_send_to(int fd, const char* host, uint16_t port,
+					   const void* data, size_t len) {
+	struct sockaddr_in addr;
+	if(!nsock_resolve(host, port, &addr))
+		return false;
 	return sendto(fd, data, len, 0, (struct sockaddr*)&addr, sizeof(addr))
 		== (ssize_t)len;
 }

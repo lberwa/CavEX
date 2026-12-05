@@ -59,6 +59,9 @@ bool nsock_wait(const int* fds, const bool* want_write, int count,
  * interfaces (with SO_REUSEADDR), broadcast enables sending to
  * 255.255.255.255. NSOCK_INVALID on error. */
 int nsock_udp_open(uint16_t bind_port, bool broadcast);
+/* send one datagram to host (dotted IPv4 or name) */
+bool nsock_udp_send_to(int fd, const char* host, uint16_t port,
+					   const void* data, size_t len);
 /* send one datagram to the limited broadcast address */
 bool nsock_udp_broadcast(int fd, uint16_t port, const void* data, size_t len);
 /* > 0 datagram size, NSOCK_WOULD_BLOCK if none; from = dotted IPv4 */

@@ -3912,6 +3912,18 @@
       "source/network/test_deleted.c"
     ],
     [
+      "source/network/net_time.c",
+      "source/network/net_time.c"
+    ],
+    [
+      "source/network/net_time.h",
+      "source/network/net_time.h"
+    ],
+    [
+      "source/network/test_time.c",
+      "source/network/test_time.c"
+    ],
+    [
       "source/lobby/lobby_server.c",
       "source/lobby/lobby_server.c"
     ],
