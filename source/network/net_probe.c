@@ -24,6 +24,7 @@
 
 #ifdef PROTO_TESTING
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -76,8 +77,15 @@ int main(int argc, char** argv) {
 	if(argc < 2)
 		return listen_lan();
 
-	/* --walk: after loading, walk east for 10 s (tests chunk streaming) */
+	/* --walk: after loading, walk east for 10 s (tests chunk streaming)
+	 * --goto X Y Z: after loading, fly there and report the chunks around it
+	 * for 20 s */
 	bool walk = argc > 3 && !strcmp(argv[3], "--walk");
+	bool go = argc > 6 && !strcmp(argv[3], "--goto");
+	float gx = go ? (float)atof(argv[4]) : 0, gy = go ? (float)atof(argv[5]) : 0,
+		  gz = go ? (float)atof(argv[6]) : 0;
+	/* chunks received around the target (7x7, index x+3 + (z+3)*7) */
+	bool near_got[49] = {false};
 	uint16_t port = argc > 2 ? (uint16_t)atoi(argv[2]) : PROTO_DEFAULT_PORT;
 	int fd = nsock_connect(argv[1], port);
 	if(fd < 0) {
@@ -130,6 +138,14 @@ int main(int argc, char** argv) {
 				}
 				if(call.type < 64)
 					counts[call.type]++;
+				if(call.type == CRPC_CHUNK && go) {
+					int dx = (int)(call.payload.chunk.x >> 4)
+						- ((int)floorf(gx) >> 4);
+					int dz = (int)(call.payload.chunk.z >> 4)
+						- ((int)floorf(gz) >> 4);
+					if(dx >= -3 && dx <= 3 && dz >= -3 && dz <= 3)
+						near_got[dx + 3 + (dz + 3) * 7] = true;
+				}
 				if(call.type == CRPC_CHUNK) {
 					free(call.payload.chunk.ids);
 					/* chunk flow control: acknowledge like a real client */
@@ -171,7 +187,20 @@ int main(int argc, char** argv) {
 			}
 			net_conn_pop(&c);
 		}
-		uint32_t wait_after = walk ? 11000 : 3000;
+		uint32_t wait_after = walk ? 11000 : go ? 20000 : 3000;
+		if(go && loaded && now_ms() - last_step >= 100) {
+			last_step = now_ms();
+			struct server_rpc pos = {
+				.type = SRPC_PLAYER_POS,
+				.payload.player_pos.x = gx,
+				.payload.player_pos.y = gy,
+				.payload.player_pos.z = gz,
+				.payload.player_pos.flying = true,
+			};
+			size_t pf = net_conn_begin(&c, PMSG_SERVER_RPC);
+			proto_write_server_rpc(&c.out, &pos, my_slot);
+			net_conn_end(&c, pf);
+		}
 		if(walk && loaded && now_ms() - loaded_at < 10000
 		   && now_ms() - last_step >= 50) {
 			last_step = now_ms();
@@ -188,6 +217,19 @@ int main(int argc, char** argv) {
 			net_conn_end(&c, pf);
 		}
 		if(loaded && now_ms() - loaded_at > wait_after) {
+			if(go) {
+				int tcx = (int)floorf(gx) >> 4, tcz = (int)floorf(gz) >> 4;
+				printf("around (%.0f, %.0f) = chunk (%d, %d), # = received:\n",
+					   gx, gz, tcx, tcz);
+				for(int dz = -3; dz <= 3; dz++) {
+					printf("  z=%4d ", tcz + dz);
+					for(int dx = -3; dx <= 3; dx++)
+						printf(" %c", near_got[dx + 3 + (dz + 3) * 7]
+							   ? (dx == 0 && dz == 0 ? '@' : '#') : '.');
+					printf("\n");
+				}
+				printf("         x=%d..%d\n", tcx - 3, tcx + 3);
+			}
 			if(walk)
 				printf("walked to x=%.0f: %d new chunks, %d unloads\n", px,
 					   counts[CRPC_CHUNK] - chunks_at_load,
