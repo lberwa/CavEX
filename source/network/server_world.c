@@ -9058,6 +9058,9 @@ void server_world_create(struct server_world* w, string_t level_name,
 	w->dimension = dimension;
 	w->world_seed = 0;
 	memset(&w->pending_chunk, 0, sizeof(w->pending_chunk));
+	w->load_error = SCHUNK_OK;
+	w->bad_chunk_count = 0;
+	w->bad_chunk_next = 0;
 	server_world_set_cuberite_defaults(w);
 	w->loaded_regions_length = 0;
 	w->initialized = true;
@@ -9444,10 +9447,32 @@ void server_world_wake_chunk_water(struct server_local* s, struct server_chunk* 
 	}
 }
 
+bool server_world_is_bad_chunk(const struct server_world* w, w_coord_t x,
+							   w_coord_t z) {
+	for(int i = 0; i < w->bad_chunk_count; i++)
+		if(w->bad_chunks[i] == S_CHUNK_ID(x, z))
+			return true;
+	return false;
+}
+
+bool server_world_mark_bad_chunk(struct server_world* w, w_coord_t x,
+								 w_coord_t z) {
+	if(server_world_is_bad_chunk(w, x, z))
+		return false;
+	int n = (int)(sizeof(w->bad_chunks) / sizeof(w->bad_chunks[0]));
+	/* full: the oldest entry makes room */
+	w->bad_chunks[w->bad_chunk_next] = S_CHUNK_ID(x, z);
+	w->bad_chunk_next = (w->bad_chunk_next + 1) % n;
+	if(w->bad_chunk_count < n)
+		w->bad_chunk_count++;
+	return true;
+}
+
 bool server_world_load_chunk(struct server_world* w, w_coord_t x, w_coord_t z,
 							 struct server_chunk** sc) {
 	assert(w && sc);
 	*sc = NULL;
+	w->load_error = SCHUNK_OK;
 
 	if(w->pending_chunk.active) {
 		WORLD_GEN_STEP_LOG(
@@ -9479,27 +9504,28 @@ bool server_world_load_chunk(struct server_world* w, w_coord_t x, w_coord_t z,
 	// Ensure the corresponding region archive is loaded (LRU is tiny; scanning
 	// can evict the region we need before load happens).
 	struct region_archive* ra = server_world_chunk_region(w, x, z);
-	if(!ra)
-		return server_world_pending_start(w, x, z)
-			? server_world_advance_pending(w, sc)
-			: false;
-
 	bool chunk_exists = false;
-	if(!region_archive_contains(ra, x, z, &chunk_exists) || !chunk_exists)
-		return server_world_pending_start(w, x, z)
-			? server_world_advance_pending(w, sc)
-			: false;
+	if(!ra
+	   || !region_archive_contains(ra, x, z, &chunk_exists) || !chunk_exists) {
+		if(server_world_pending_start(w, x, z))
+			return server_world_advance_pending(w, sc);
+		w->load_error = SCHUNK_NO_MEMORY;
+		return false;
+	}
 
 	/* Puffer aus dem Chunk-Pool holen (fragmentierungsfrei) und die Blockdaten
 	 * hineinkopieren -- kein malloc/free-Churn pro Disk-Load mehr (das war der
 	 * Grund, warum mem2arena beim Erkunden generierter Welten auf 0 kroch). */
 	struct server_chunk tmp;
-	if(!gen_alloc_chunk_buffers(&tmp))
+	if(!gen_alloc_chunk_buffers(&tmp)) {
+		w->load_error = SCHUNK_NO_MEMORY;
 		return false;
+	}
 	tmp.modified = false; /* frisch von Disk -> unveraendert, kein Save noetig */
 
 	if(!region_archive_get_blocks(ra, x, z, &tmp)) {
 		server_world_chunk_destroy(&tmp); /* Pool-Slot zurueckgeben */
+		w->load_error = SCHUNK_CORRUPT;
 		return false;
 	}
 

@@ -392,13 +392,15 @@ static bool server_local_is_daytime(const struct server_local* s) {
 	return time >= 0.0f && time < 13000.0f;
 }
 
-struct server_stats server_stats;
+struct server_stats server_stats = {.chunks.free_mb = -1};
 
 void server_stats_reset_gen(void) {
 	server_stats.gen.built = 0;
 	server_stats.gen.chunks_per_sec = 0.0f;
 	server_stats.gen.percent = 0;
 	server_stats.gen.active = false;
+	server_stats.chunks.corrupt = 0;
+	server_stats.chunks.no_memory = 0;
 }
 
 /* Largest view distance requested by any active player (0 = not reported
@@ -3942,6 +3944,7 @@ static void server_local_update(struct server_local* s) {
 		u32 mem2_free = (u32)SYS_GetArena2Hi() - (u32)SYS_GetArena2Lo();
 		u32 mem1_free = (u32)mallinfo().fordblks + SYS_GetArena1Size();
 		u32 free_mb = (mem2_free + mem1_free) / (1024u * 1024u);
+		server_stats.chunks.free_mb = (int)free_mb;
 #if CHUNK_MESHER_DEBUG && defined(PLATFORM_PC)
 		u32 mem2_mb = mem2_free / (1024u * 1024u);
 #endif
@@ -4321,7 +4324,8 @@ unload_done: ;
 				if(d > vd * vd)
 					continue;
 				if(!server_world_is_chunk_loaded(&s->worlds[0], x, z)
-				   && (d < cand_dist2 || !c_found)) {
+				   && (d < cand_dist2 || !c_found)
+				   && !server_world_is_bad_chunk(&s->worlds[0], x, z)) {
 					cand_dist2 = d;
 					cand_x = x;
 					cand_z = z;
@@ -4424,6 +4428,20 @@ unload_done: ;
 			 * aktuell geladene Zahl minus Reserve absenken — so hört das Spiel
 			 * auf, gegen eine zu hohe (fest verdrahtete) Grenze anzurennen. */
 			clin_chunk_buf_return(block); /* Puffer ungenutzt → zurückgeben */
+			if(s->worlds[0].load_error == SCHUNK_CORRUPT) {
+				/* not a memory problem: skip this chunk and go on */
+				if(server_world_mark_bad_chunk(&s->worlds[0], cand_x,
+											   cand_z)) {
+					server_stats.chunks.corrupt++;
+					server_stats.chunks.bad_x = (int)cand_x;
+					server_stats.chunks.bad_z = (int)cand_z;
+					printf("[server] chunk (%d, %d) cannot be read, "
+						   "skipped\n", (int)cand_x, (int)cand_z);
+				}
+				chunk_loop_break = "corrupt_chunk";
+				continue;
+			}
+			server_stats.chunks.no_memory++;
 			size_t now_loaded = dict_server_chunks_size(s->worlds[0].chunks);
 			int real_cap = (int)now_loaded - 4;
 			if(real_cap < 8) real_cap = 8;
@@ -4458,9 +4476,11 @@ unload_done: ;
 		}
 	}
 	#endif
-	#if !(WORLD_GENERATOR_DEBUG && defined(PLATFORM_PC))
-	(void)chunk_loop_break;
-	#endif
+	server_stats.chunks.stop = chunk_loop_break;
+	server_stats.chunks.loaded
+		= (int)dict_server_chunks_size(s->worlds[0].chunks);
+	server_stats.chunks.cap = g_chunk_cap;
+	server_stats.chunks.view_distance = vd;
 
 	/* debug overlay: report current chunk generation progress */
 	{

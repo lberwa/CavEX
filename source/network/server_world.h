@@ -203,6 +203,13 @@ struct server_world_cuberite_config {
 	bool finisher_overworld_clump_flowers;
 };
 
+/* why the last server_world_load_chunk() returned false without progress */
+enum server_chunk_error {
+	SCHUNK_OK,
+	SCHUNK_NO_MEMORY, /* no chunk buffer from the pool */
+	SCHUNK_CORRUPT,   /* the chunk is in the region file but cannot be read */
+};
+
 struct server_world {
 	dict_server_chunks_t chunks;
 	enum world_dim dimension;
@@ -213,12 +220,22 @@ struct server_world {
 	ilist_regions_t loaded_regions_lru;
 	size_t loaded_regions_length;
 	struct server_world_pending_chunk pending_chunk;
+	enum server_chunk_error load_error;
+	/* chunks that could not be read: skipped instead of retried forever
+	 * (they stay untouched on disk) */
+	int64_t bad_chunks[256];
+	int bad_chunk_count, bad_chunk_next;
 	bool initialized;
 };
 
 void server_world_create(struct server_world* w, string_t level_name,
 						 enum world_dim dimension);
 void server_world_set_cuberite_defaults(struct server_world* w);
+bool server_world_is_bad_chunk(const struct server_world* w, w_coord_t x,
+							   w_coord_t z);
+/* returns false if the chunk was already marked */
+bool server_world_mark_bad_chunk(struct server_world* w, w_coord_t x,
+								 w_coord_t z);
 void server_world_set_seed(struct server_world* w, int64_t seed);
 void server_world_destroy(struct server_world* w);
 

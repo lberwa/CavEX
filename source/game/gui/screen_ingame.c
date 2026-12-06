@@ -900,6 +900,37 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 14, str,
 				   GFX_GUI_SCALE * 8, true);
 	}
+
+	/* why chunks are (not) loading: "chunk_cap" = memory limit reached,
+	 * "no_candidate" = everything in range is loaded */
+	if(server_stats.chunks.free_mb >= 0)
+		snprintf(str, sizeof(str),
+				 "chunks: %d / cap %d, view %d, free %d MB, stop: %s",
+				 server_stats.chunks.loaded, server_stats.chunks.cap,
+				 server_stats.chunks.view_distance,
+				 server_stats.chunks.free_mb,
+				 server_stats.chunks.stop ? server_stats.chunks.stop : "-");
+	else
+		snprintf(str, sizeof(str), "chunks: %d, view %d, stop: %s",
+				 server_stats.chunks.loaded,
+				 server_stats.chunks.view_distance,
+				 server_stats.chunks.stop ? server_stats.chunks.stop : "-");
+	gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 15, str, GFX_GUI_SCALE * 8,
+			   true);
+	if(server_stats.chunks.corrupt || server_stats.chunks.no_memory) {
+		if(server_stats.chunks.corrupt)
+			snprintf(str, sizeof(str),
+					 "!! %lu chunk(s) unreadable, last (%d, %d) - skipped; "
+					 "out of memory %lu x",
+					 server_stats.chunks.corrupt, server_stats.chunks.bad_x,
+					 server_stats.chunks.bad_z,
+					 server_stats.chunks.no_memory);
+		else
+			snprintf(str, sizeof(str), "!! chunk load out of memory %lu x",
+					 server_stats.chunks.no_memory);
+		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 16, str,
+				   GFX_GUI_SCALE * 8, true);
+	}
    }
 
 	int icon_offset = GFX_GUI_SCALE * 16;

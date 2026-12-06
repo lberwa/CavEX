@@ -354,6 +354,14 @@ struct server_stats {
 	} gen;
 	/* work time of the last game tick and the smoothed effective tick rate */
 	float tick_ms, tps;
+	/* why chunks are (not) loading, for the debug overlay */
+	struct {
+		const char* stop; /* why the last tick stopped loading */
+		int loaded, cap, view_distance;
+		int free_mb;      /* Wii: memory the governor counts, -1 = unknown */
+		unsigned long corrupt, no_memory;
+		int bad_x, bad_z; /* last chunk that could not be read */
+	} chunks;
 	/* most chunks in flight to one remote connection (flow control) */
 	int remote_chunks_in_flight;
 	/* active players, refreshed once a second by the server thread (for the
