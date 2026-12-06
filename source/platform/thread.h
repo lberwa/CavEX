@@ -50,6 +50,7 @@ struct thread_mutex {
 
 struct thread {
 	lwp_t native;
+	void* stack; /* own stack from thread_create_stack, freed by join */
 };
 
 struct thread_channel {

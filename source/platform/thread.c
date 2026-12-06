@@ -246,20 +246,36 @@ void thread_mutex_unlock(struct thread_mutex* m) {
 #endif
 
 #ifdef PLATFORM_WII
+#include <malloc.h>
 #include <ogc/video.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 void thread_create(struct thread* t, void* (*entry)(void* arg), void* arg,
 				   uint8_t priority) {
 	assert(t && entry);
+	t->stack = NULL;
 	LWP_CreateThread(&t->native, entry, arg, NULL, 0, priority);
 }
 
 void thread_create_stack(struct thread* t, void* (*entry)(void* arg), void* arg,
 						 uint8_t priority, size_t stack_size) {
 	assert(t && entry);
-	/* stackbase NULL -> libogc alloziert einen Stack der gegebenen Größe */
-	LWP_CreateThread(&t->native, entry, arg, NULL, stack_size, priority);
+	/* libogc takes stacks from a fixed 1 MB kernel heap shared by every
+	 * thread; big stacks come from the normal heap instead */
+	t->stack = stack_size ? memalign(32, stack_size) : NULL;
+	if(t->stack
+	   && LWP_CreateThread(&t->native, entry, arg, t->stack, stack_size,
+						   priority)
+		   == 0)
+		return;
+	free(t->stack);
+	t->stack = NULL;
+	printf("[thread] no %u byte stack, using the default\n",
+		   (unsigned)stack_size);
+	if(LWP_CreateThread(&t->native, entry, arg, NULL, 0, priority) != 0)
+		printf("[thread] cannot create a thread\n");
 }
 
 void thread_join(struct thread* t) {
@@ -267,6 +283,8 @@ void thread_join(struct thread* t) {
 
 	void* unused;
 	LWP_JoinThread(t->native, &unused);
+	free(t->stack);
+	t->stack = NULL;
 }
 
 void thread_msleep(size_t ms) {
