@@ -43,7 +43,7 @@ struct net_lan_world {
 
 /* --- host side (called from the network host thread) --- */
 int net_lan_announce_open(void);
-void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
+bool net_lan_announce(int fd, uint16_t game_port, uint16_t players,
 					  const char* world_name, const char* host_id);
 
 /* --- browser side (called from the UI, never blocks) --- */

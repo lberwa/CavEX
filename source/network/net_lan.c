@@ -43,10 +43,10 @@ int net_lan_announce_open(void) {
 	return nsock_udp_open(0, true);
 }
 
-void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
+bool net_lan_announce(int fd, uint16_t game_port, uint16_t players,
 					  const char* world_name, const char* host_id) {
 	if(fd < 0 || lan_disabled())
-		return;
+		return false;
 	struct wire_buf b;
 	wire_init(&b);
 	wire_u32(&b, NET_LAN_MAGIC);
@@ -55,9 +55,9 @@ void net_lan_announce(int fd, uint16_t game_port, uint16_t players,
 	wire_u16(&b, players);
 	wire_str(&b, world_name);
 	wire_str(&b, host_id ? host_id : "");
-	if(!b.oom)
-		nsock_udp_broadcast(fd, NET_LAN_PORT, b.data, b.len);
+	bool ok = !b.oom && nsock_udp_broadcast(fd, NET_LAN_PORT, b.data, b.len);
 	wire_free(&b);
+	return ok;
 }
 
 static int browse_fd = NSOCK_INVALID;

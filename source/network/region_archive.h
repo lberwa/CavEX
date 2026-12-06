@@ -56,6 +56,8 @@ bool region_archive_contains(struct region_archive* ra, w_coord_t x,
 							 w_coord_t z, bool* chunk_exists);
 bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 							   w_coord_t z, struct server_chunk* sc);
+/* which step of the last failed region_archive_get_blocks() went wrong */
+const char* region_archive_read_error(void);
 bool region_archive_set_blocks(struct region_archive* ra, w_coord_t x,
 							   w_coord_t z, struct server_chunk* sc);
 

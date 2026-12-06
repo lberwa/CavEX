@@ -401,6 +401,7 @@ void server_stats_reset_gen(void) {
 	server_stats.gen.active = false;
 	server_stats.chunks.corrupt = 0;
 	server_stats.chunks.no_memory = 0;
+	server_stats.chunks.read_failures = 0;
 }
 
 /* Largest view distance requested by any active player (0 = not reported
@@ -4430,13 +4431,16 @@ unload_done: ;
 			clin_chunk_buf_return(block); /* Puffer ungenutzt → zurückgeben */
 			if(s->worlds[0].load_error == SCHUNK_CORRUPT) {
 				/* not a memory problem: skip this chunk and go on */
+				server_stats.chunks.read_failures++;
+				server_stats.chunks.bad_x = (int)cand_x;
+				server_stats.chunks.bad_z = (int)cand_z;
+				server_stats.chunks.bad_reason = region_archive_read_error();
 				if(server_world_mark_bad_chunk(&s->worlds[0], cand_x,
 											   cand_z)) {
 					server_stats.chunks.corrupt++;
-					server_stats.chunks.bad_x = (int)cand_x;
-					server_stats.chunks.bad_z = (int)cand_z;
-					printf("[server] chunk (%d, %d) cannot be read, "
-						   "skipped\n", (int)cand_x, (int)cand_z);
+					printf("[server] chunk (%d, %d) cannot be read (%s), "
+						   "retried in 10 s\n", (int)cand_x, (int)cand_z,
+						   region_archive_read_error());
 				}
 				chunk_loop_break = "corrupt_chunk";
 				continue;

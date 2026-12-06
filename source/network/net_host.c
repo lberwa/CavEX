@@ -93,6 +93,9 @@ static volatile uint32_t msgs_dispatched = 0;
 static volatile int stat_connections = 0;
 static volatile uint32_t stat_max_unsent = 0;
 static volatile uint32_t stat_max_rtt = 0;
+/* is the network thread alive and is the network answering? */
+static volatile uint32_t stat_loops = 0, stat_accepted = 0;
+static volatile uint32_t stat_announce_ok = 0, stat_announce_fail = 0;
 
 /* network thread only */
 static int listen_fd = NSOCK_INVALID;
@@ -462,8 +465,11 @@ static void* host_thread_main(void* arg) {
 
 		char peer[32];
 		int fd;
-		while((fd = nsock_accept(listen_fd, peer, sizeof(peer))) >= 0)
+		stat_loops++;
+		while((fd = nsock_accept(listen_fd, peer, sizeof(peer))) >= 0) {
+			stat_accepted++;
 			conn_accept(fd, peer);
+		}
 		adopt_pending();
 
 		pending_flush();
@@ -497,8 +503,11 @@ static void* host_thread_main(void* arg) {
 		stat_max_rtt = max_rtt;
 
 		if(now - last_announce >= HOST_ANNOUNCE_MS) {
-			net_lan_announce(lan_fd, host_port, (uint16_t)remote_players,
-							 host_world, identity_console_id());
+			if(net_lan_announce(lan_fd, host_port, (uint16_t)remote_players,
+								host_world, identity_console_id()))
+				stat_announce_ok++;
+			else
+				stat_announce_fail++;
 			last_announce = now;
 		}
 
@@ -647,6 +656,12 @@ void net_host_get_stats(struct net_host_stats* out) {
 	out->queued = msgs_enqueued - msgs_dispatched;
 	out->max_unsent = stat_max_unsent;
 	out->max_rtt_ms = stat_max_rtt;
+	out->loops = stat_loops;
+	out->accepted = stat_accepted;
+	out->announce_ok = stat_announce_ok;
+	out->announce_fail = stat_announce_fail;
+	out->listen_fd = listen_fd;
+	out->lan_fd = lan_fd;
 }
 
 bool net_host_running(void) {

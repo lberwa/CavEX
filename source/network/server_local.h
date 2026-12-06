@@ -361,6 +361,8 @@ struct server_stats {
 		int free_mb;      /* Wii: memory the governor counts, -1 = unknown */
 		unsigned long corrupt, no_memory;
 		int bad_x, bad_z; /* last chunk that could not be read */
+		const char* bad_reason;
+		unsigned long read_failures; /* every failed read, retries too */
 	} chunks;
 	/* most chunks in flight to one remote connection (flow control) */
 	int remote_chunks_in_flight;

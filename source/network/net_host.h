@@ -59,6 +59,10 @@ struct net_host_stats {
 	uint32_t queued;       /* server messages not yet handed to a connection */
 	uint32_t max_unsent;   /* largest send backlog of a connection (bytes) */
 	uint32_t max_rtt_ms;   /* slowest connection's PING round trip */
+	/* diagnostics: network thread rounds, accepted connections, LAN
+	 * announcements sent / failed, socket handles (negative = none) */
+	uint32_t loops, accepted, announce_ok, announce_fail;
+	int listen_fd, lan_fd;
 };
 
 /* snapshot for the debug overlay */

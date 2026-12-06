@@ -9447,20 +9447,28 @@ void server_world_wake_chunk_water(struct server_local* s, struct server_chunk* 
 	}
 }
 
+#define BAD_CHUNK_RETRY_MS 10000
+
 bool server_world_is_bad_chunk(const struct server_world* w, w_coord_t x,
 							   w_coord_t z) {
+	/* a failed read may be a passing SD card problem: try again later */
 	for(int i = 0; i < w->bad_chunk_count; i++)
 		if(w->bad_chunks[i] == S_CHUNK_ID(x, z))
-			return true;
+			return time_diff_ms(w->bad_since[i], time_get())
+				< BAD_CHUNK_RETRY_MS;
 	return false;
 }
 
 bool server_world_mark_bad_chunk(struct server_world* w, w_coord_t x,
 								 w_coord_t z) {
-	if(server_world_is_bad_chunk(w, x, z))
-		return false;
+	for(int i = 0; i < w->bad_chunk_count; i++)
+		if(w->bad_chunks[i] == S_CHUNK_ID(x, z)) {
+			w->bad_since[i] = time_get();
+			return false;
+		}
 	int n = (int)(sizeof(w->bad_chunks) / sizeof(w->bad_chunks[0]));
 	/* full: the oldest entry makes room */
+	w->bad_since[w->bad_chunk_next] = time_get();
 	w->bad_chunks[w->bad_chunk_next] = S_CHUNK_ID(x, z);
 	w->bad_chunk_next = (w->bad_chunk_next + 1) % n;
 	if(w->bad_chunk_count < n)

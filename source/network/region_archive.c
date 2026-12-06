@@ -232,6 +232,12 @@ bool region_archive_contains(struct region_archive* ra, w_coord_t x,
 	return true;
 }
 
+static const char* read_error = "";
+
+const char* region_archive_read_error(void) {
+	return read_error;
+}
+
 bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 							   w_coord_t z, struct server_chunk* sc) {
 	assert(ra && sc);
@@ -248,10 +254,13 @@ bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 
 	FILE* f = fopen(string_get_cstr(ra->file_name), "rb");
 
-	if(!f)
+	if(!f) {
+		read_error = "cannot open the region file";
 		return false;
+	}
 
 	if(fseek(f, offset * REGION_SECTOR_SIZE, SEEK_SET) != 0) {
+		read_error = "seek failed";
 		fclose(f);
 		return false;
 	}
@@ -259,17 +268,20 @@ bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 	uint32_t length;
 	if(!fread_u32(&length, f)
 	   || length + sizeof(uint32_t) > sectors * REGION_SECTOR_SIZE) {
+		read_error = "cannot read the length or it is too big";
 		fclose(f);
 		return false;
 	}
 
 	uint8_t type;
 	if(!fread(&type, sizeof(uint8_t), 1, f) || type > 3) {
+		read_error = "bad compression type";
 		fclose(f);
 		return false;
 	}
 
 	if(length < 2) { /* length-1 wuerde zu malloc(0) oder malloc(UINT32_MAX) fuehren */
+		read_error = "length too small";
 		fclose(f);
 		return false;
 	}
@@ -284,6 +296,8 @@ bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 	void* nbt_compressed = nbt_malloc(length - 1);
 
 	if(!nbt_compressed || !fread(nbt_compressed, length - 1, 1, f)) {
+		read_error = nbt_compressed ? "short read from the SD card"
+									: "no arena memory for the data";
 		nbt_arena_end();
 		fclose(f);
 		return false;
@@ -293,6 +307,8 @@ bool region_archive_get_blocks(struct region_archive* ra, w_coord_t x,
 	fclose(f);
 
 	bool ok = false;
+	read_error = chunk ? "fields missing or wrong size"
+					   : "cannot decompress or parse";
 	if(chunk) {
 		nbt_node* n_x = nbt_find_by_path(chunk, ".Level.xPos");
 		nbt_node* n_z = nbt_find_by_path(chunk, ".Level.zPos");
