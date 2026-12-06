@@ -127,6 +127,45 @@ int nsock_listen(uint16_t port) {
 	return fd;
 }
 
+#ifdef PLATFORM_WII
+#include <stdint.h>
+#include <sys/iosupport.h>
+
+int32_t net_accept(int32_t s, struct sockaddr* addr, socklen_t* addrlen);
+int32_t net_close(int32_t s);
+
+/* libogc's accept() takes a handle-table slot before asking IOS and does not
+ * give it back when IOS has nothing to accept. Polled on a non-blocking
+ * socket that loses a slot each time until no file or socket can be opened
+ * any more. Same steps, but the slot is only taken for a real connection. */
+static int wii_accept(int listen_fd, struct sockaddr* addr, socklen_t* len) {
+	__handle* h = __get_handle(listen_fd);
+	if(!h || !h->fileStruct) {
+		errno = EBADF;
+		return -1;
+	}
+	int32_t s = net_accept(*(int32_t*)h->fileStruct, addr, len);
+	if(s < 0) {
+		errno = -s;
+		return -1;
+	}
+	int fd = __alloc_handle(h->device);
+	__handle* nh = fd >= 0 ? __get_handle(fd) : NULL;
+	if(!nh) {
+		net_close(s);
+		errno = ENFILE;
+		return -1;
+	}
+	/* like libogc's socket(): the socket number lives right after the
+	 * handle */
+	nh->device = h->device;
+	nh->fileStruct = ((char*)nh) + sizeof(__handle);
+	*(int32_t*)nh->fileStruct = s;
+	return fd;
+}
+#define accept wii_accept
+#endif
+
 int nsock_accept(int listen_fd, char* peer, size_t peer_size) {
 	struct sockaddr_in addr;
 	socklen_t addr_len = sizeof(addr);
