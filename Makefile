@@ -160,6 +160,14 @@ CFLAGS		+=	-Ofast -g -std=c99 -pedantic -Wextra -Wno-unused-parameter -Wall \
 				$(PY_INCLUDE) $(MACHDEP) $(INCLUDE) -DWITH_PYTHON -DUSLEEP \
 
 LDFLAGS	+=	$(MACHDEP) -Wl,-Map,$(notdir $@).map
+
+# FD_TRACE=1: report every file/socket/directory open and close through
+# SYS_Report (Dolphin log, OSREPORT) to hunt handle leaks; see
+# source/platform/fd_trace.c. Off by default.
+ifeq ($(FD_TRACE),1)
+CFLAGS  += -DFD_TRACE
+LDFLAGS += $(foreach f,fopen fclose fread fwrite open close socket accept opendir closedir,-Wl,--wrap=$(f))
+endif
 LDFLAGS += -L$(MAKEFILE_DIR)
 LDFLAGS += -Wl,--allow-multiple-definition
 

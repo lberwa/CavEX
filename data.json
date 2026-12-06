@@ -1412,6 +1412,10 @@
       "source/platform/thread.c"
     ],
     [
+      "source/platform/fd_trace.c",
+      "source/platform/fd_trace.c"
+    ],
+    [
       "source/platform/time.c",
       "source/platform/time.c"
     ],
