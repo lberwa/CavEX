@@ -360,12 +360,10 @@ static bool file_overwrite_index(FILE* f, size_t index, uint32_t data) {
 	assert(f);
 
 	if(fseek(f, index * sizeof(uint32_t), SEEK_SET)) {
-		fclose(f);
 		return false;
 	}
 
 	if(fwrite_u32(data, f) != 1) {
-		fclose(f);
 		return false;
 	}
 
@@ -377,22 +375,18 @@ static bool file_overwrite_chunk(FILE* f, size_t offset, void* data,
 	assert(f && data && length > 0);
 
 	if(fseek(f, offset, SEEK_SET)) {
-		fclose(f);
 		return false;
 	}
 
 	if(fwrite_u32(length + 1, f) != 1) {
-		fclose(f);
 		return false;
 	}
 
 	if(fwrite((uint8_t[]) {2}, sizeof(uint8_t), 1, f) != 1) {
-		fclose(f);
 		return false;
 	}
 
 	if(fwrite(data, length, 1, f) != 1) {
-		fclose(f);
 		return false;
 	}
 
@@ -402,7 +396,6 @@ static bool file_overwrite_chunk(FILE* f, size_t offset, void* data,
 	if(pad && sectors > length + 5) {
 		for(size_t k = 0; k < sectors - length - 5; k++) {
 			if(fwrite((uint8_t[]) {0}, sizeof(uint8_t), 1, f) != 1) {
-				fclose(f);
 				return false;
 			}
 		}
@@ -520,8 +513,10 @@ bool region_archive_set_blocks(struct region_archive* ra, w_coord_t x,
 
 	struct buffer res = nbt_dump_compressed(&root, STRAT_INFLATE);
 
-	if(!res.data)
+	if(!res.data) {
+		fclose(f);
 		return false;
+	}
 
 	uint32_t new_data_sectors = (res.len + sizeof(uint32_t) + sizeof(uint8_t)
 								 + REGION_SECTOR_SIZE - 1)
