@@ -55,6 +55,10 @@ struct net_conn {
 	/* set: everything goes through this TLS session (owned, freed by
 	 * net_conn_close); NULL: plain socket */
 	struct net_tls* tls;
+	/* diagnostics, may be NULL: called with every slice of out that send()
+	 * accepted, exactly as it was handed to the socket */
+	void (*on_sent)(void* ctx, const uint8_t* data, size_t len);
+	void* on_sent_ctx;
 };
 
 void net_conn_init(struct net_conn* c, int fd, uint32_t now_ms);

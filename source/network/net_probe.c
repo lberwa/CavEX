@@ -130,10 +130,37 @@ int main(int argc, char** argv) {
 			} else if(type == PMSG_CLIENT_RPC) {
 				struct client_rpc call;
 				uint16_t id;
-				if(proto_read_client_rpc(&r, &call, &id, probe_alloc,
-										 probe_release)
-				   != PROTO_OK) {
-					printf("corrupt client rpc\n");
+				struct wire_reader r0 = r;
+				enum proto_result res = proto_read_client_rpc(
+					&r, &call, &id, probe_alloc, probe_release);
+				if(res != PROTO_OK) {
+					printf("corrupt client rpc: type %d, result %d\n",
+						   (int)call.type, (int)res);
+					if(call.type == CRPC_CHUNK)
+						printf("chunk %d %d %d size %d %d %d, frame %u bytes\n",
+							   call.payload.chunk.x, call.payload.chunk.y,
+							   call.payload.chunk.z, call.payload.chunk.sx,
+							   call.payload.chunk.sy, call.payload.chunk.sz,
+							   (unsigned)r.len);
+					printf("reader pos %u err %d; first bytes:",
+						   (unsigned)r.pos, (int)r.err);
+					for(size_t i = 0; i < 48 && i < r0.len; i++)
+						printf(" %02x", r0.data[i]);
+					printf("\n");
+					{
+						FILE* d = fopen("stream.bin", "wb");
+						if(d) {
+							fwrite(c.in.data, 1, c.in.len, d);
+							fclose(d);
+						}
+					}
+					if(call.type == CRPC_CHUNK && r0.len >= 36) {
+						FILE* d = fopen("chunk.bin", "wb");
+						if(d) {
+							fwrite(r0.data + 36, 1, r0.len - 36, d);
+							fclose(d);
+						}
+					}
 					return 1;
 				}
 				if(call.type < 64)

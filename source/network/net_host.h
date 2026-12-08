@@ -63,6 +63,14 @@ struct net_host_stats {
 	 * announcements sent / failed, socket handles (negative = none) */
 	uint32_t loops, accepted, announce_ok, announce_fail;
 	int listen_fd, lan_fd;
+	/* chunk frame self-check: decoded fine after encoding / corrupt after
+	 * encoding / corrupt after the copy into the send buffer / fine and
+	 * corrupt as handed to send() */
+	uint32_t chk_ok, chk_bad_encode, chk_bad_copy, chk_sent_ok, chk_bad_sent;
+	/* last LAN broadcast errno to 255.255.255.255 / to the subnet broadcast
+	 * address (0 = no error), and which one worked last (0 none, 1 global,
+	 * 2 subnet) */
+	int lan_err, lan_err_subnet, lan_via;
 };
 
 /* snapshot for the debug overlay */

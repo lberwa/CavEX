@@ -39,6 +39,8 @@ void net_conn_init(struct net_conn* c, int fd, uint32_t now_ms) {
 	c->closed = fd < 0;
 	c->keepalive = true;
 	c->tls = NULL;
+	c->on_sent = NULL;
+	c->on_sent_ctx = NULL;
 }
 
 void net_conn_close(struct net_conn* c) {
@@ -134,6 +136,8 @@ bool net_conn_pump(struct net_conn* c, uint32_t now_ms) {
 		}
 		if(n == NSOCK_WOULD_BLOCK)
 			break;
+		if(c->on_sent)
+			c->on_sent(c->on_sent_ctx, c->out.data + c->out_pos, (size_t)n);
 		c->out_pos += (size_t)n;
 	}
 	net_conn_compact(&c->out, &c->out_pos);

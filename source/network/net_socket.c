@@ -164,6 +164,71 @@ static int wii_accept(int listen_fd, struct sockaddr* addr, socklen_t* len) {
 	return fd;
 }
 #define accept wii_accept
+
+/* libogc's send() (net_sendto) can lose track of sent bytes: it hands the
+ * data to IOS in a loop, and when IOS takes only part of it and the next
+ * call fails with EAGAIN (send buffer full, normal on a non-blocking
+ * socket), it returns the error and drops the count of what already went
+ * out. The caller then sends those bytes again and the peer gets them twice
+ * -> corrupt stream. So talk to IOS ourselves: one SENDTO request per call,
+ * which returns exactly what IOS took. */
+#include <malloc.h>
+#include <ogc/ipc.h>
+
+s32 _net_convert_error(s32 ios_retval);
+
+#define WII_IOCTLV_SO_SENDTO 13
+#define WII_SEND_MAX 16384
+
+struct wii_sendto_params {
+	uint32_t socket;
+	uint32_t flags;
+	uint32_t has_destaddr;
+	uint8_t destaddr[28];
+};
+
+static ssize_t wii_send(int fd, const void* data, size_t len, int flags) {
+	static s32 top_fd = -2;
+	if(top_fd == -2)
+		top_fd = IOS_Open("/dev/net/ip/top", 0);
+	__handle* h = __get_handle(fd);
+	if(top_fd < 0 || !h || !h->fileStruct)
+		return send(fd, data, len, flags);
+
+	if(len > WII_SEND_MAX)
+		len = WII_SEND_MAX;
+	/* IOS needs 32 byte aligned buffers; several threads send, so no
+	 * shared static buffer */
+	uint8_t* buf = memalign(32, (len + 31) & ~31u);
+	struct wii_sendto_params* params = memalign(32, 64);
+	ioctlv* vec = memalign(32, 32);
+	ssize_t res;
+	if(!buf || !params || !vec) {
+		errno = ENOMEM;
+		res = -1;
+	} else {
+		memcpy(buf, data, len);
+		memset(params, 0, sizeof(*params));
+		params->socket = (uint32_t)*(int32_t*)h->fileStruct;
+		params->flags = (uint32_t)flags;
+		vec[0].data = buf;
+		vec[0].len = (u32)len;
+		vec[1].data = params;
+		vec[1].len = sizeof(*params);
+		s32 r = IOS_Ioctlv(top_fd, WII_IOCTLV_SO_SENDTO, 2, 0, vec);
+		if(r < 0) {
+			errno = -_net_convert_error(r);
+			res = -1;
+		} else {
+			res = r;
+		}
+	}
+	free(buf);
+	free(params);
+	free(vec);
+	return res;
+}
+#define send wii_send
 #endif
 
 int nsock_accept(int listen_fd, char* peer, size_t peer_size) {
@@ -314,14 +379,60 @@ int nsock_udp_open(uint16_t bind_port, bool broadcast) {
 	return fd;
 }
 
-bool nsock_udp_broadcast(int fd, uint16_t port, const void* data, size_t len) {
+#ifdef PLATFORM_WII
+uint32_t net_gethostip(void);
+#endif
+
+static int bcast_err = 0, bcast_err_subnet = 0, bcast_via = 0;
+
+/* IOS takes only its 8 byte sockaddr_in. libogc's bind() and connect() fix
+ * the length themselves, its sendto() passes it on unchanged and IOS
+ * rejects the 16 byte BSD struct with EINVAL. */
+#ifdef PLATFORM_WII
+#define NSOCK_SENDTO_LEN 8
+#else
+#define NSOCK_SENDTO_LEN sizeof(struct sockaddr_in)
+#endif
+
+static bool udp_send_addr(int fd, uint32_t ip, uint16_t port,
+						  const void* data, size_t len, int* err) {
 	struct sockaddr_in addr;
 	memset(&addr, 0, sizeof(addr));
 	addr.sin_family = AF_INET;
 	addr.sin_port = htons(port);
-	addr.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-	return sendto(fd, data, len, 0, (struct sockaddr*)&addr, sizeof(addr))
-		== (ssize_t)len;
+	addr.sin_addr.s_addr = htonl(ip);
+#ifdef PLATFORM_WII
+	addr.sin_len = NSOCK_SENDTO_LEN;
+#endif
+	ssize_t n
+		= sendto(fd, data, len, 0, (struct sockaddr*)&addr, NSOCK_SENDTO_LEN);
+	*err = n == (ssize_t)len ? 0 : (n < 0 ? errno : -1);
+	return n == (ssize_t)len;
+}
+
+bool nsock_udp_broadcast(int fd, uint16_t port, const void* data, size_t len) {
+	if(udp_send_addr(fd, INADDR_BROADCAST, port, data, len, &bcast_err)) {
+		bcast_via = 1;
+		return true;
+	}
+#ifdef PLATFORM_WII
+	/* the Wii may refuse 255.255.255.255: try the subnet broadcast address
+	 * (assumes a /24 netmask, the network config is not at hand here) */
+	uint32_t ip = ntohl(net_gethostip());
+	if(ip
+	   && udp_send_addr(fd, ip | 0xFFu, port, data, len, &bcast_err_subnet)) {
+		bcast_via = 2;
+		return true;
+	}
+#endif
+	bcast_via = 0;
+	return false;
+}
+
+void nsock_udp_broadcast_info(int* err, int* err_subnet, int* via) {
+	*err = bcast_err;
+	*err_subnet = bcast_err_subnet;
+	*via = bcast_via;
 }
 
 bool nsock_udp_send_to(int fd, const char* host, uint16_t port,
@@ -329,14 +440,21 @@ bool nsock_udp_send_to(int fd, const char* host, uint16_t port,
 	struct sockaddr_in addr;
 	if(!nsock_resolve(host, port, &addr))
 		return false;
-	return sendto(fd, data, len, 0, (struct sockaddr*)&addr, sizeof(addr))
+#ifdef PLATFORM_WII
+	addr.sin_len = NSOCK_SENDTO_LEN;
+#endif
+	return sendto(fd, data, len, 0, (struct sockaddr*)&addr, NSOCK_SENDTO_LEN)
 		== (ssize_t)len;
 }
 
 int nsock_udp_recv(int fd, void* data, size_t len, char* from,
 				   size_t from_size) {
 	struct sockaddr_in addr;
-	socklen_t addr_len = sizeof(addr);
+	memset(&addr, 0, sizeof(addr));
+	socklen_t addr_len = NSOCK_SENDTO_LEN;
+#ifdef PLATFORM_WII
+	addr.sin_len = NSOCK_SENDTO_LEN;
+#endif
 	ssize_t n = recvfrom(fd, data, len, 0, (struct sockaddr*)&addr, &addr_len);
 	if(n <= 0)
 		return NSOCK_WOULD_BLOCK;

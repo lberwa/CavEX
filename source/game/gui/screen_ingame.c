@@ -889,11 +889,21 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 		/* is the host's network thread running and reachable? */
 		snprintf(str, sizeof(str),
 				 "net host thread: %u rounds, %u accepted, lan sent %u "
-				 "failed %u, fd %d/%d",
+				 "failed %u (err %d, subnet err %d, via %d), fd %d/%d",
 				 (unsigned)nh.loops, (unsigned)nh.accepted,
 				 (unsigned)nh.announce_ok, (unsigned)nh.announce_fail,
-				 nh.listen_fd, nh.lan_fd);
+				 nh.lan_err, nh.lan_err_subnet, nh.lan_via, nh.listen_fd,
+				 nh.lan_fd);
 		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 17, str,
+				   GFX_GUI_SCALE * 8, true);
+		/* where do chunk frames get corrupt? */
+		snprintf(str, sizeof(str),
+				 "chunk check: %u ok, bad after encode %u, after copy %u; "
+				 "as sent %u ok, %u bad",
+				 (unsigned)nh.chk_ok, (unsigned)nh.chk_bad_encode,
+				 (unsigned)nh.chk_bad_copy, (unsigned)nh.chk_sent_ok,
+				 (unsigned)nh.chk_bad_sent);
+		gutil_text(4, 4 + (GFX_GUI_SCALE * 8 + 1) * 18, str,
 				   GFX_GUI_SCALE * 8, true);
 	}
 	struct net_client_stats nc;

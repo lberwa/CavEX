@@ -64,6 +64,8 @@ struct host_conn {
 	uint32_t accepted_ms;
 	uint32_t rtt_ms;
 	bool close_after_flush;
+	/* diagnostics: the bytes send() accepted, until a frame is complete */
+	struct wire_buf sent_copy;
 };
 
 /* a connected socket handed over by another thread (lobby relay) */
@@ -96,6 +98,78 @@ static volatile uint32_t stat_max_rtt = 0;
 /* is the network thread alive and is the network answering? */
 static volatile uint32_t stat_loops = 0, stat_accepted = 0;
 static volatile uint32_t stat_announce_ok = 0, stat_announce_fail = 0;
+
+/* Chunk frame self-check (diagnostics for corrupt chunks on the Wii): every
+ * chunk frame is decoded again right after encoding, after the copy into the
+ * connection's send buffer and in the form send() accepted it. */
+static volatile uint32_t chk_ok = 0, chk_bad_encode = 0, chk_bad_copy = 0,
+						 chk_sent_ok = 0, chk_bad_sent = 0;
+
+static uint8_t* chk_alloc(void) {
+	static uint8_t buf[PROTO_CHUNK_MAX_RAW];
+	return buf;
+}
+
+static void chk_release(uint8_t* b) {
+	(void)b;
+}
+
+/* 1: chunk frame that decodes, 0: other frame, -1: corrupt chunk frame */
+static int chk_frame(const uint8_t* payload, size_t len, uint8_t type) {
+	if(type != PMSG_CLIENT_RPC || len < 1 || payload[0] != CRPC_CHUNK)
+		return 0;
+	struct wire_reader r;
+	wire_reader_init(&r, payload, len);
+	struct client_rpc c;
+	uint16_t id;
+	return proto_read_client_rpc(&r, &c, &id, chk_alloc, chk_release)
+			== PROTO_OK
+		? 1
+		: -1;
+}
+
+static int chk_whole_frame(const uint8_t* data, size_t len) {
+	uint8_t type;
+	const uint8_t* payload;
+	size_t payload_len, frame_len;
+	if(proto_frame_peek(data, len, &type, &payload, &payload_len, &frame_len)
+	   != 1)
+		return -1;
+	return chk_frame(payload, payload_len, type);
+}
+
+static void chk_on_sent(void* ctx, const uint8_t* data, size_t len) {
+	struct host_conn* hc = ctx;
+	struct wire_buf* b = &hc->sent_copy;
+	wire_bytes(b, data, len);
+	size_t pos = 0;
+	while(1) {
+		uint8_t type;
+		const uint8_t* payload;
+		size_t payload_len, frame_len;
+		int res = proto_frame_peek(b->data + pos, b->len - pos, &type,
+								   &payload, &payload_len, &frame_len);
+		if(res < 0) {
+			/* stream itself broken: count once, drop what we have */
+			chk_bad_sent++;
+			pos = b->len;
+			break;
+		}
+		if(res == 0)
+			break;
+		int ok = chk_frame(payload, payload_len, type);
+		if(ok > 0)
+			chk_sent_ok++;
+		else if(ok < 0) {
+			chk_bad_sent++;
+			printf("[net_host] chunk frame corrupt as sent, %u bytes\n",
+				   (unsigned)frame_len);
+		}
+		pos += frame_len;
+	}
+	memmove(b->data, b->data + pos, b->len - pos);
+	b->len -= pos;
+}
 
 /* network thread only */
 static int listen_fd = NSOCK_INVALID;
@@ -160,6 +234,7 @@ static void conn_drop(int index) {
 	}
 	printf("[net_host] %s disconnected (%s)\n", hc->peer, nsock_last_error());
 	net_conn_close(&hc->c);
+	wire_free(&hc->sent_copy);
 	free(hc);
 	conns[index] = conns[--conn_count];
 }
@@ -181,6 +256,9 @@ static struct host_conn* conn_accept(int fd, const char* peer) {
 		return NULL;
 	}
 	net_conn_init(&hc->c, fd, host_now());
+	wire_init(&hc->sent_copy);
+	hc->c.on_sent = chk_on_sent;
+	hc->c.on_sent_ctx = hc;
 	hc->id = next_conn_id++;
 	hc->state = CONN_HANDSHAKE;
 	hc->accepted_ms = host_now();
@@ -424,6 +502,16 @@ static struct host_conn* conn_by_slot(uint16_t slot) {
 	return NULL;
 }
 
+/* append a frame to a send buffer, check chunk frames after the copy */
+static void host_append(struct wire_buf* out, const struct wire_buf* frame,
+						bool is_chunk) {
+	size_t at = out->len;
+	wire_bytes(out, frame->data, frame->len);
+	if(is_chunk && !out->oom
+	   && chk_whole_frame(out->data + at, frame->len) <= 0)
+		chk_bad_copy++;
+}
+
 static void dispatch_out(void) {
 	static struct wire_buf frame;
 	void* p;
@@ -435,15 +523,23 @@ static void dispatch_out(void) {
 		bool ok = proto_write_client_rpc(&frame, &m->call, net_id);
 		proto_frame_end(&frame, f);
 
+		bool is_chunk = ok && m->call.type == CRPC_CHUNK;
+		if(is_chunk) {
+			if(chk_whole_frame(frame.data, frame.len) > 0)
+				chk_ok++;
+			else
+				chk_bad_encode++;
+		}
+
 		if(ok) {
 			if(m->target == SVOUT_BROADCAST) {
 				for(int i = 0; i < conn_count; i++)
 					if(conns[i]->state == CONN_PLAYING)
-						wire_bytes(&conns[i]->c.out, frame.data, frame.len);
+						host_append(&conns[i]->c.out, &frame, is_chunk);
 			} else {
 				struct host_conn* hc = conn_by_slot(m->target);
 				if(hc)
-					wire_bytes(&hc->c.out, frame.data, frame.len);
+					host_append(&hc->c.out, &frame, is_chunk);
 			}
 		}
 		free_msg(m);
@@ -662,6 +758,13 @@ void net_host_get_stats(struct net_host_stats* out) {
 	out->announce_fail = stat_announce_fail;
 	out->listen_fd = listen_fd;
 	out->lan_fd = lan_fd;
+	out->chk_ok = chk_ok;
+	out->chk_bad_encode = chk_bad_encode;
+	out->chk_bad_copy = chk_bad_copy;
+	out->chk_sent_ok = chk_sent_ok;
+	out->chk_bad_sent = chk_bad_sent;
+	nsock_udp_broadcast_info(&out->lan_err, &out->lan_err_subnet,
+							 &out->lan_via);
 }
 
 bool net_host_running(void) {
