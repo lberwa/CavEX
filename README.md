@@ -1,3 +1,17 @@
+# Repository moved
+
+## This repository has moved!
+The actively maintained repository can now be found here:
+→ [CavEX2](https://github.com/lberwa/CavEX2)
+
+Please use the new repository for all future contributions, issues and updates.
+
+-----------
+-----------
+-----------
+
+
+
 # CavEX
 
 [Cave Explorer](https://github.com/xtreme8000/CavEX) by [xtreme8000](https://github.com/xtreme8000) is a Wii homebrew and PC game with the goal to recreate most of the core survival aspects up until Beta 1.7.3. 
