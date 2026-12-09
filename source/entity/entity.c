@@ -262,7 +262,11 @@ void entity_shadow(struct entity* e, struct AABB* a, mat4 view) {
 bool entity_block_aabb_test(struct AABB* entity, struct block_info* blk_info) {
 	assert(entity && blk_info);
 
+	// Air and unregistered block ids have no block struct and never collide.
 	struct block* b = blocks[blk_info->block->type];
+	if(!b || !b->getBoundingBox)
+		return false;
+
 	size_t count = b->getBoundingBox(blk_info, true, NULL);
 
 	if(count > 0) {

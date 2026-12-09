@@ -155,7 +155,6 @@ struct game_state {
 	int spawn_x, spawn_z;
 	bool in_water;
 	bool paused;
-	int oxygen;
 #ifdef SPLITSCREEN
 	int active_player;
 	struct camera cameras[4];
@@ -164,7 +163,6 @@ struct game_state {
 	struct digging diggings[4];
 	struct held_anim held_item_animations[4];
 	bool in_water_arr[4];
-	int oxygen_arr[4];
 	/* Dimension, in der sich jeder Spieler aktuell befindet. */
 	enum world_dim player_dims[4];
 #else
@@ -205,7 +203,6 @@ static inline void splitscreen_load_player(int idx) {
 	gstate.digging = gstate.diggings[idx];
 	gstate.held_item_animation = gstate.held_item_animations[idx];
 	gstate.in_water = gstate.in_water_arr[idx];
-	gstate.oxygen = gstate.oxygen_arr[idx];
 }
 
 static inline void splitscreen_store_player(int idx) {
@@ -214,7 +211,6 @@ static inline void splitscreen_store_player(int idx) {
 	gstate.diggings[idx] = gstate.digging;
 	gstate.held_item_animations[idx] = gstate.held_item_animation;
 	gstate.in_water_arr[idx] = gstate.in_water;
-	gstate.oxygen_arr[idx] = gstate.oxygen;
 }
 
 static inline void gstate_set_capture_input_all(bool enable) {

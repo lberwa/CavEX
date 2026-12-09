@@ -949,58 +949,98 @@ static void screen_ingame_render2D(struct screen* s, int width, int height) {
 		int heart_start_x = (width - 182 * GFX_GUI_SCALE) / 2;
 		int heart_spacing = 8 * GFX_GUI_SCALE;
 		int heart_x_base = heart_start_x;
+		int heart_y = height - hud_gap - (22 + 10) * GFX_GUI_SCALE;
+		/* Right-aligned rows (food, bubbles) start at the right edge of the
+		 * hotbar and grow to the left; icons are 9 png pixels wide. */
+		int right_x_base = heart_start_x + 182 * GFX_GUI_SCALE
+			- 9 * GFX_GUI_SCALE;
 
+		/* Hearts: health is shown in half hearts (HEALTH_PER_HEART / 2 each).
+		 * Rounded up, so a living player always keeps at least half a heart.
+		 * Full heart at (52,229), half heart at (61,229) in gui_2.png. */
 		if(!hud_creative) {
 		for(int k = 0; k < MAX_PLAYER_HEALTH / HEALTH_PER_HEART; k++) {
-			gutil_texquad(
-				heart_x_base + k * heart_spacing,
-				height - hud_gap
-					- (22 + 10) * GFX_GUI_SCALE,
+			gutil_texquad(heart_x_base + k * heart_spacing, heart_y,
 				16, 229, 9, 9, 9 * GFX_GUI_SCALE, 9 * GFX_GUI_SCALE);
 		}
-		if(gstate.local_player) {
-			for(int k = 0; k < (gstate.local_player->health / HEALTH_PER_HEART);
-				k++) {
-				gutil_texquad(
-					heart_x_base + k * heart_spacing,
-					height - hud_gap
-						- (22 + 10) * GFX_GUI_SCALE,
-					52, 229, 9, 9, 9 * GFX_GUI_SCALE, 9 * GFX_GUI_SCALE);
+		if(gstate.local_player && gstate.local_player->health > 0) {
+			const int half = HEALTH_PER_HEART / 2;
+			int halves = (gstate.local_player->health + half - 1) / half;
+			for(int k = 0; k * 2 < halves; k++) {
+				bool full = (k + 1) * 2 <= halves;
+				gutil_texquad(heart_x_base + k * heart_spacing, heart_y,
+					full ? 52 : 61, 229, 9, 9,
+					9 * GFX_GUI_SCALE, 9 * GFX_GUI_SCALE);
 			}
 		}
 		}
 
-		/* Hunger bar: ten two-point icons above the hearts.  The empty slot
-		 * background is at (34,219), full food at (17,219), and half food at
-		 * (26,220) in gui2.png. */
+		/* Hunger bar: ten two-point icons on the same row as the hearts,
+		 * filled from the right. The empty slot background is at (34,219),
+		 * full food at (17,219), and half food at (26,220) in gui_2.png. */
 		if(!hud_creative && gstate.local_player) {
 			int food = gstate.local_player->food;
-			int food_y = height - hud_gap
-				- (22 + 10) * GFX_GUI_SCALE - 10 * GFX_GUI_SCALE;
 			for(int k = 0; k < MAX_PLAYER_FOOD / 2; k++) {
-				int food_x = heart_x_base + k * heart_spacing;
-				gutil_texquad(food_x, food_y, 34, 219, 10, 10,
+				int food_x = right_x_base - k * heart_spacing;
+				gutil_texquad(food_x, heart_y, 34, 219, 10, 10,
 					10 * GFX_GUI_SCALE, 10 * GFX_GUI_SCALE);
 				if(food >= (k + 1) * 2) {
-					gutil_texquad(food_x + GFX_GUI_SCALE, food_y,
+					gutil_texquad(food_x + GFX_GUI_SCALE, heart_y,
 						17, 219, 8, 10,
 						8 * GFX_GUI_SCALE, 10 * GFX_GUI_SCALE);
 				} else if(food == k * 2 + 1) {
-					gutil_texquad(food_x + GFX_GUI_SCALE,
-						food_y + GFX_GUI_SCALE, 26, 220, 7, 8,
+					gutil_texquad(food_x + 2 * GFX_GUI_SCALE,
+						heart_y + GFX_GUI_SCALE, 26, 220, 7, 8,
 						7 * GFX_GUI_SCALE, 8 * GFX_GUI_SCALE);
 				}
 			}
 		}
 
-		if(!hud_creative && gstate.in_water && gstate.oxygen >= OXYGEN_THRESHOLD) {
-			int oxy_x_base = heart_x_base;
-			for(int k = 0; k < ((gstate.oxygen - OXYGEN_THRESHOLD) / 32); k++) {
-				gutil_texquad(
-					oxy_x_base + k * heart_spacing,
-					height - hud_gap - (GFX_GUI_SCALE * 4) * 8 / 5
-						- (22 + 10) * GFX_GUI_SCALE,
-					17, 249, 9, 9, 9 * GFX_GUI_SCALE, 9 * GFX_GUI_SCALE);
+		/* Air bubbles: right side, one row above the food, filled from the
+		 * right. Bubble icon at (16,247), popping bubble right next to it at
+		 * (25,247) in gui_2.png. When a bubble disappears, the popping icon is
+		 * shown in its slot for BUBBLE_POP_MS. This is pure display state of
+		 * the client, kept per split-screen player. */
+		{
+			enum { BUBBLE_POP_MS = 250 };
+			static int last_bubbles[4] = {-1, -1, -1, -1};
+			static int pop_slot[4] = {-1, -1, -1, -1};
+			static ptime_t pop_start[4];
+
+			int ap = gstate_active_player();
+			if(ap < 0 || ap >= 4)
+				ap = 0;
+
+			int oxygen = gstate.local_player
+				? gstate.local_player->data.local_player.oxygen : MAX_OXYGEN;
+			bool show = !hud_creative && gstate.in_water;
+			int bubbles = (show && oxygen >= OXYGEN_THRESHOLD)
+				? (oxygen - OXYGEN_THRESHOLD) / 32 : 0;
+
+			if(!show) {
+				last_bubbles[ap] = -1;
+				pop_slot[ap] = -1;
+			} else {
+				if(last_bubbles[ap] >= 0 && bubbles < last_bubbles[ap]) {
+					pop_slot[ap] = bubbles;
+					pop_start[ap] = time_get();
+				}
+				last_bubbles[ap] = bubbles;
+			}
+
+			if(pop_slot[ap] >= 0
+			   && time_diff_ms(pop_start[ap], time_get()) > BUBBLE_POP_MS)
+				pop_slot[ap] = -1;
+
+			int bubble_y = heart_y - 10 * GFX_GUI_SCALE;
+			for(int k = 0; k < bubbles; k++) {
+				gutil_texquad(right_x_base - k * heart_spacing, bubble_y,
+					16, 247, 9, 9, 9 * GFX_GUI_SCALE, 9 * GFX_GUI_SCALE);
+			}
+			if(show && pop_slot[ap] >= bubbles) {
+				gutil_texquad(right_x_base - pop_slot[ap] * heart_spacing,
+					bubble_y, 25, 247, 9, 9,
+					9 * GFX_GUI_SCALE, 9 * GFX_GUI_SCALE);
 			}
 		}
 

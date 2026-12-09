@@ -602,7 +602,6 @@ int main(int argc, char **argv)
 		gstate.diggings[i] = gstate.digging;
 		gstate.held_item_animations[i] = gstate.held_item_animation;
 		gstate.in_water_arr[i] = false;
-		gstate.oxygen_arr[i] = MAX_OXYGEN;
 		gstate.player_screens[i] = &screen_ingame;
 	}
 #endif
@@ -690,7 +689,6 @@ int main(int argc, char **argv)
 	dict_entity_init(gstate.entities);
 	gstate.local_player = NULL;
 	gstate.in_water = false;
-	gstate.oxygen = MAX_OXYGEN;
 
 	/* server_local ist ~334 KB gross (u.a. die Fluid-Arrays fuer den
 	 * Wasserfluss). Als lokale Variable waere das ein 334-KB-Stackframe in

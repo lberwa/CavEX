@@ -702,17 +702,6 @@ static bool entity_tick(struct entity* e) {
 			e->vel[1] = 0.3F;
 	}
 
-	// update client-side oxygen bar
-#ifdef SPLITSCREEN
-	if(in_water)
-		gstate.oxygen_arr[player_index]--;
-	else
-		gstate.oxygen_arr[player_index] = MAX_OXYGEN;
-#else
-	if(gstate.in_water) gstate.oxygen--;
-	else gstate.oxygen = MAX_OXYGEN;
-#endif
-
 	vec3 movement_delta;
 	entity_get_delta(e, movement_delta);
 	float walk_speed = sqrtf(movement_delta[0] * movement_delta[0]
@@ -831,4 +820,5 @@ bool entity_local_player_block_collide(vec3 pos, struct block_info* blk_info) {
 		e->data.local_player.step_bob_next = 0.0f;
 		e->data.local_player.was_in_water = false;
 		e->data.local_player.water_splash_cooldown = 0;
+		e->data.local_player.oxygen = MAX_OXYGEN;
 	}

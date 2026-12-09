@@ -1401,6 +1401,61 @@ void server_local_send_inv_changes(uint8_t player_id, set_inv_slot_t changes,
 	}
 }
 
+/* Adds `amount` damage points to the item in the player's selected hotbar
+ * slot. The item breaks once its damage reaches max_damage. The changed
+ * slot is sent to the client; the client never modifies durability itself. */
+static void server_local_damage_held_item(struct server_player* player,
+										  uint8_t pid, int amount) {
+	if(amount <= 0 || player->creative)
+		return;
+
+	struct item_data it_data;
+	if(!inventory_get_hotbar_item(&player->inventory, &it_data))
+		return;
+
+	struct item* it = item_get(&it_data);
+	if(!it || !it->has_damage || it->max_damage == 0)
+		return;
+
+	size_t slot = INVENTORY_SLOT_HOTBAR
+		+ inventory_get_hotbar(&player->inventory);
+
+	if((int)it_data.durability + amount >= it->max_damage)
+		it_data = (struct item_data) {0}; // broken
+	else
+		it_data.durability += amount;
+
+	inventory_set_slot(&player->inventory, slot, it_data);
+
+	set_inv_slot_t changes;
+	set_inv_slot_init(changes);
+	set_inv_slot_push(changes, slot);
+	server_local_send_inv_changes(pid, changes, &player->inventory,
+								  WINDOWC_INVENTORY);
+	set_inv_slot_clear(changes);
+}
+
+/* Sends the player's air supply to its client whenever the number of
+ * visible bubbles (32 ticks each) differs from what was last sent.
+ * The server owns this value; the client only displays it. */
+static void server_local_sync_oxygen(uint8_t pid, int new_oxygen) {
+	static int16_t sent[4];
+	static bool sent_valid[4];
+	if(pid >= 4)
+		return;
+	if(sent_valid[pid] && sent[pid] / 32 == new_oxygen / 32)
+		return;
+
+	sent[pid] = (int16_t)new_oxygen;
+	sent_valid[pid] = true;
+
+	clin_rpc_send(&(struct client_rpc) {
+		CRPC_PLAYER_ID(pid)
+		.type = CRPC_PLAYER_SET_OXYGEN,
+		.payload.player_set_oxygen.oxygen = (int16_t)new_oxygen,
+	});
+}
+
 void server_local_set_player_food(struct server_local* s, int player_id,
 							  uint8_t food, float saturation) {
 #ifdef SPLITSCREEN
@@ -2101,6 +2156,10 @@ static void server_local_process(struct server_rpc* call, void* user) {
 							   || blocks[blk.type]->digging.tool == TOOL_TYPE_ANY) {
 							server_local_spawn_block_drops(s, &broken_block);
 						}
+
+						server_local_damage_held_item(
+							player, pid,
+							tool_wear_on_block_break(blocks[blk.type], it));
 					}
 				}
 			}
@@ -2197,6 +2256,16 @@ static void server_local_process(struct server_rpc* call, void* user) {
 						blocks[blk_on.type]->onRightClick(
 							s, &it_data, &where, &on,
 							call->payload.block_place.side);
+
+						// Tilling with a hoe wears it by one point.
+						struct block_data blk_after;
+						if(it && it->tool.type == TOOL_TYPE_HOE
+						   && blk_on.type != BLOCK_FARMLAND
+						   && server_world_get_block(AWORLD(s), on.x, on.y,
+													 on.z, &blk_after)
+						   && blk_after.type == BLOCK_FARMLAND)
+							server_local_damage_held_item(player, pid, 1);
+
 						bool do_place = place_block;
 						place_block = false;
 						if (do_place && target_replaceable && it
@@ -2422,7 +2491,15 @@ static void server_local_process(struct server_rpc* call, void* user) {
 		  if (ptr && *ptr) {
 		    struct entity *e = *ptr;
 		    sound_play(pcm_successful_hit);
-		    e->health -= 5;    // damage per hit
+		    {
+		      struct item_data weapon_data;
+		      struct item* weapon
+		          = inventory_get_hotbar_item(&player->inventory, &weapon_data)
+		          ? item_get(&weapon_data) : NULL;
+		      e->health -= tool_attack_damage(weapon);
+		      server_local_damage_held_item(player, pid,
+		                                    tool_wear_on_attack(weapon));
+		    }
 		    if (e->type == ENTITY_MONSTER) {
 		      // Start the red hit flash on the client copy of this entity.
 		      struct entity** ce = dict_entity_get(gstate.entities, id);
@@ -2579,26 +2656,7 @@ static void server_local_process(struct server_rpc* call, void* user) {
 
 		      // Reduce rod durability by 1 on each cast or reel-in.
 		      // If it breaks, clear the hotbar slot.
-		      {
-		        const size_t hotbar_rel = inventory_get_hotbar(&player->inventory);
-		        const size_t slot_abs   = INVENTORY_SLOT_HOTBAR + hotbar_rel;
-		        struct item_data rod_it;
-		        inventory_get_hotbar_item(&player->inventory, &rod_it);
-		        struct item* rod = item_get(&rod_it);
-		        if(rod && rod->has_damage) {
-		          rod_it.durability++;
-		          if(rod_it.durability >= rod->max_damage)
-		            rod_it = (struct item_data) {0}; // broken
-		          inventory_set_slot(&player->inventory, slot_abs, rod_it);
-		          set_inv_slot_t dura_changes;
-		          set_inv_slot_init(dura_changes);
-		          set_inv_slot_push(dura_changes, slot_abs);
-		          server_local_send_inv_changes(pid, dura_changes,
-		                                        &player->inventory,
-		                                        WINDOWC_INVENTORY);
-		          set_inv_slot_clear(dura_changes);
-		        }
-		      }
+		      server_local_damage_held_item(player, pid, 1);
 		    }
 		  }
 		} break;
@@ -2610,8 +2668,17 @@ static void server_local_process(struct server_rpc* call, void* user) {
 			struct server_player* target = &s->players[target_pid];
 			if(target->has_pos
 			   && target->dimension == player->dimension) {
+				struct item_data weapon_data;
+				struct item* weapon
+					= inventory_get_hotbar_item(&player->inventory, &weapon_data)
+					? item_get(&weapon_data) : NULL;
+				// tool_attack_damage() is in half hearts.
 				server_local_set_player_health(
-					s, target_pid, target->health - HEALTH_PER_HEART);
+					s, target_pid,
+					target->health
+						- tool_attack_damage(weapon) * HEALTH_PER_HEART / 2);
+				server_local_damage_held_item(player, pid,
+											  tool_wear_on_attack(weapon));
 			}
 		  }
 #endif
@@ -3815,13 +3882,16 @@ unload_done: ;
 
 
 
-		// check if player is underwater
-		// server side X off by one?
+		// check if player is underwater (same block test as the client camera:
+		// floor(x), floor(y + 0.1), floor(z); a plain int cast rounds toward
+		// zero and picks the wrong block at negative coordinates)
 		/* Welt von Spieler i (PWORLD), nicht die des aktiven Spielers (AWORLD),
 		 * sonst werden Wasser/Lava/Leiter für Spieler in anderer Dimension
 		 * im falschen Welt-Objekt geprüft. */
 		struct block_data blk = {.type = BLOCK_AIR};
-		server_world_get_block(PWORLD(s, i), player->x-1, player->y, player->z, &blk);
+		server_world_get_block(PWORLD(s, i), (w_coord_t)floor(player->x),
+							   (w_coord_t)floor(player->y + 0.1),
+							   (w_coord_t)floor(player->z), &blk);
 		bool in_water = (blk.type == BLOCK_WATER_STILL || blk.type == BLOCK_WATER_FLOW);
 		bool in_lava = (blk.type == BLOCK_LAVA_STILL || blk.type == BLOCK_LAVA_FLOW)
 			|| player->y <= WORLD_FALL_BOUNDARY_Y;
@@ -3900,6 +3970,7 @@ unload_done: ;
 			}
 			player->oxygen--;
 		} else player->oxygen = MAX_OXYGEN;
+		server_local_sync_oxygen((uint8_t)i, player->oxygen);
 
 		/* Nether-Portal-Timer.
 		 * NICHT während eines laufenden Teleports (portal_pending_active) zählen:
@@ -3946,12 +4017,13 @@ unload_done: ;
 		}
 	}
 #else
-	// check if player is underwater
 	if(s->player.has_pos)
 		server_local_food_tick(s, 0, &s->player);
-	// server side X off by one?
+	// check if player is underwater (same block test as the client camera)
 	struct block_data blk = {.type = BLOCK_AIR};
-	server_world_get_block(AWORLD(s), s->player.x-1, s->player.y, s->player.z, &blk);
+	server_world_get_block(AWORLD(s), (w_coord_t)floor(s->player.x),
+						   (w_coord_t)floor(s->player.y + 0.1),
+						   (w_coord_t)floor(s->player.z), &blk);
 	bool in_water = (blk.type == BLOCK_WATER_STILL || blk.type == BLOCK_WATER_FLOW);
 	bool in_lava = (blk.type == BLOCK_LAVA_STILL || blk.type == BLOCK_LAVA_FLOW)
 		|| s->player.y <= WORLD_FALL_BOUNDARY_Y;
@@ -4030,6 +4102,7 @@ unload_done: ;
 		}
 		s->player.oxygen--;
 	} else s->player.oxygen = MAX_OXYGEN;
+	server_local_sync_oxygen(0, s->player.oxygen);
 #endif
 
 	/* Portal am Ziel platzieren, sobald der Chunk generiert ist (pro Spieler).

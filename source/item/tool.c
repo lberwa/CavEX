@@ -57,3 +57,72 @@ int tool_dig_delay_ms(struct block* type, struct item* it) {
 
 	return (delay + 49) / 50 * 50; // round up to next tick
 }
+
+/* Attack damage (half hearts) per tier, in the order
+ * wood, stone, iron, gold, diamond. */
+static int tool_tier_index(enum tool_tier tier) {
+	switch(tier) {
+		case TOOL_TIER_WOOD: return 0;
+		case TOOL_TIER_STONE: return 1;
+		case TOOL_TIER_IRON: return 2;
+		case TOOL_TIER_GOLD: return 3;
+		case TOOL_TIER_DIAMOND: return 4;
+		default: return -1;
+	}
+}
+
+int tool_attack_damage(struct item* it) {
+	static const int sword[] = {5, 6, 7, 5, 8};
+	static const int axe[] = {4, 5, 6, 4, 7};
+	static const int other[] = {1, 2, 2, 2, 3}; // hoe, shovel, pickaxe
+
+	if(!it)
+		return 1;
+
+	int idx = tool_tier_index(it->tool.tier);
+	if(idx < 0)
+		return 1;
+
+	switch(it->tool.type) {
+		case TOOL_TYPE_SWORD: return sword[idx];
+		case TOOL_TYPE_AXE: return axe[idx];
+		case TOOL_TYPE_PICKAXE:
+		case TOOL_TYPE_SHOVEL:
+		case TOOL_TYPE_HOE: return other[idx];
+		default: return 1;
+	}
+}
+
+int tool_wear_on_block_break(struct block* type, struct item* it) {
+	if(!it || !it->has_damage)
+		return 0;
+
+	// Instantly breakable blocks (torches, flowers, ...) do not wear tools.
+	if(type && type->digging.hardness == 0)
+		return 0;
+
+	// Digging tools lose 1 point per block, a sword (wrong use) loses 2.
+	// (Tilling with a hoe costs 1 point, handled on the server.)
+	switch(it->tool.type) {
+		case TOOL_TYPE_PICKAXE:
+		case TOOL_TYPE_SHOVEL:
+		case TOOL_TYPE_AXE:
+		case TOOL_TYPE_HOE: return 1;
+		case TOOL_TYPE_SWORD: return 2;
+		default: return 0;
+	}
+}
+
+int tool_wear_on_attack(struct item* it) {
+	if(!it || !it->has_damage)
+		return 0;
+
+	switch(it->tool.type) {
+		case TOOL_TYPE_SWORD: return 1;
+		case TOOL_TYPE_PICKAXE:
+		case TOOL_TYPE_SHOVEL:
+		case TOOL_TYPE_AXE:
+		case TOOL_TYPE_HOE: return 2;
+		default: return 0;
+	}
+}

@@ -228,9 +228,15 @@
 
 * you can't break stairs with an ax faster
 
-* tools can't take damage
+* ~~tools can't take damage~~
 
-* TNT can't light other TNT
+* TNT and flint and steel can't light other TNT
+
+* ~~the blows don't burst, if you are in a false watertype~~
+
+* no eat simulation
+
+* you don't really sleep in a bed
 
 
 

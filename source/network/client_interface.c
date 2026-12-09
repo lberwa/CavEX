@@ -342,7 +342,6 @@ void clin_process(struct client_rpc* call) {
 #ifdef SPLITSCREEN
 			gstate.local_player->data.local_player.player_index = 0;
 			gstate.local_players[0] = gstate.local_player;
-			gstate.oxygen_arr[0] = MAX_OXYGEN;
 			splitscreen_p2_spawned = false;
 
 			if(splitscreen_enabled()) {
@@ -361,7 +360,6 @@ void clin_process(struct client_rpc* call) {
 				gstate.local_players[1]->health = MAX_PLAYER_HEALTH;
 				gstate.local_players[1]->food = MAX_PLAYER_FOOD;
 				gstate.local_players[1]->saturation = MAX_PLAYER_FOOD;
-				gstate.oxygen_arr[1] = MAX_OXYGEN;
 			} else {
 				gstate.local_players[1] = NULL;
 			}
@@ -785,6 +783,18 @@ void clin_process(struct client_rpc* call) {
 				lp->food = call->payload.player_set_food.food;
 				lp->saturation = call->payload.player_set_food.saturation;
 			}
+		}
+		break;
+		case CRPC_PLAYER_SET_OXYGEN:
+		{
+#ifdef SPLITSCREEN
+			struct entity* lp = gstate.local_players[pid];
+#else
+			struct entity* lp = gstate.local_player;
+#endif
+			if(lp)
+				lp->data.local_player.oxygen
+					= call->payload.player_set_oxygen.oxygen;
 		}
 		break;
 		case CRPC_GAMEMODE:

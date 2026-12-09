@@ -57,6 +57,7 @@ enum client_rpc_type {
 	CRPC_PORTAL_LOADING, /* Ladescreen für diesen Spieler zeigen (Portal-Wechsel) */
 	CRPC_PLAYER_ANIMATION,
 	CRPC_PLAYER_KNOCKBACK, /* add an impulse to the local player (explosions) */
+	CRPC_PLAYER_SET_OXYGEN, /* server-side air supply for the bubble HUD */
 };
 
 #ifdef SPLITSCREEN
@@ -181,6 +182,9 @@ struct client_rpc {
 			uint8_t food;
 			float saturation;
 		} player_set_food;
+		struct {
+			int16_t oxygen;
+		} player_set_oxygen;
 		struct {
 			bool creative;
 		} gamemode;

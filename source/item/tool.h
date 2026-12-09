@@ -45,4 +45,12 @@ struct item;
 int tool_tier_divider(enum tool_tier tier);
 int tool_dig_delay_ms(struct block* type, struct item* it);
 
+/* Attack damage in half hearts of the held item (it may be NULL = fist). */
+int tool_attack_damage(struct item* it);
+
+/* Damage points a tool takes when it breaks a block / hits an entity.
+ * Pure functions without side effects; the server applies the result. */
+int tool_wear_on_block_break(struct block* type, struct item* it);
+int tool_wear_on_attack(struct item* it);
+
 #endif

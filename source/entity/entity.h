@@ -122,6 +122,7 @@ struct entity {
 			float step_bob_next;
 			bool was_in_water;
 			int water_splash_cooldown;
+			int oxygen; // set by the server via CRPC_PLAYER_SET_OXYGEN
 #ifdef SPLITSCREEN
 			uint8_t player_index;
 #endif

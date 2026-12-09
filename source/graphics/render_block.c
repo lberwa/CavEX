@@ -2844,6 +2844,21 @@ size_t render_block_fluid(struct displaylist* d, struct block_info* this,
 		uint16_t height = (this->block->metadata & 0x8) ?
 			BLK_LEN :
 			(8 - this->block->metadata) * 14 * 2;
+
+		/* A source block fills its whole cell when the same liquid or a solid
+		 * block is above it; otherwise a gap stays visible under the block. */
+		if(this->block->metadata == 0 && this->neighbours) {
+			uint8_t above = this->neighbours[SIDE_TOP].type;
+			bool self_water = this->block->type == BLOCK_WATER_STILL
+				|| this->block->type == BLOCK_WATER_FLOW;
+			bool same_liquid = self_water
+				? (above == BLOCK_WATER_STILL || above == BLOCK_WATER_FLOW)
+				: (above == BLOCK_LAVA_STILL || above == BLOCK_LAVA_FLOW);
+			bool solid = blocks[above] && !blocks[above]->transparent
+				&& !blocks[above]->can_see_through;
+			if(same_liquid || solid)
+				height = BLK_LEN;
+		}
 		/* Liquids sample the animated anim.png (fixed tile layout). Offsets are
 		 * computed explicitly here so no global state is shared with the render
 		 * thread (that race made atlas textures flicker). */
